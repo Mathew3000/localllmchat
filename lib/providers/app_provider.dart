@@ -1625,12 +1625,27 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       final idx = _conversations.indexWhere((c) => c.id == convId);
       if (idx >= 0) _conversations[idx] = full;
       if (_activeConversation?.id == convId) _activeConversation = full;
-      // If this is the conversation currently being generated and the local
-      // streaming placeholder hasn't been set up yet, do it now using the
-      // freshly-loaded message list (which includes the DB placeholder that
-      // llm.py commits before it starts streaming tokens).
-      if (convId == _streamingBackendConvId && _streamingBackendMsg == null) {
-        _setupStreamingPlaceholder(full);
+      // If this is the conversation currently being generated, point the
+      // streaming placeholder at the freshly-loaded message list (which
+      // includes the DB placeholder that llm.py commits before it starts
+      // streaming tokens). On reconnect the conversation can be loaded twice
+      // in a row; the placeholder from the first load then sits in a list
+      // that is no longer shown, so re-wire it and carry over what it got.
+      if (convId == _streamingBackendConvId) {
+        final old = _streamingBackendMsg;
+        final oldIsShown =
+            old != null && full.messages.any((m) => identical(m, old));
+        if (!oldIsShown) {
+          _streamingBackendMsg = null;
+          _setupStreamingPlaceholder(full);
+          final fresh = _streamingBackendMsg;
+          if (old != null && fresh != null && !identical(old, fresh)) {
+            if (old.content.length > fresh.content.length) {
+              fresh.content = old.content;
+            }
+            fresh.promptProgress ??= old.promptProgress;
+          }
+        }
       }
       notifyListeners();
     } catch (e) {
@@ -1716,8 +1731,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Deletes [message] and everything after it, then re-sends the nearest
-  /// preceding user message (or the message itself if it is a user message).
+  /// Re-sends the user message that [message] belongs to (the message itself
+  /// if it is a user message, else the nearest preceding one). That user
+  /// message and everything after it are deleted first, because
+  /// [sendMessage] adds the user message again; keeping it would leave it in
+  /// the chat and the AI's context twice.
   /// No-op when a generation is already in progress.
   Future<void> regenerateFrom(Message message) async {
     if (_isStreaming) return;
@@ -1739,32 +1757,26 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       deleteFrom = idx;
     } else {
       // Find the nearest preceding user message.
-      String? found;
-      List<String> foundImages = const [];
-      for (int i = idx - 1; i >= 0; i--) {
-        if (msgs[i].role == Role.user) {
-          found = msgs[i].content;
-          foundImages = msgs[i].images;
-          break;
-        }
-      }
-      if (found == null) return;
-      userText = found;
-      userImages = foundImages;
-      deleteFrom = idx; // keep the user message; delete the assistant turn only
+      final userIdx = msgs.lastIndexWhere((m) => m.role == Role.user, idx - 1);
+      if (userIdx < 0) return;
+      userText = msgs[userIdx].content;
+      userImages = msgs[userIdx].images;
+      // Delete the user message too: sendMessage adds it back.
+      deleteFrom = userIdx;
     }
 
     // Delete from deleteFrom to end.
     final toDelete = msgs.sublist(deleteFrom).map((m) => m.id).toList();
     msgs.removeRange(deleteFrom, msgs.length);
+    notifyListeners();
     if (_settings.useBackend && _backend != null) {
-      for (final mid in toDelete) {
-        _backend!.deleteMessage(conv.id, mid).catchError((_) {});
-      }
+      // Wait for the server to drop them, or the new request would still see
+      // the old messages in the chat history it sends to the AI.
+      await Future.wait(toDelete.map(
+          (mid) => _backend!.deleteMessage(conv.id, mid).catchError((_) {})));
     } else {
       _persistConversations();
     }
-    notifyListeners();
 
     await sendMessage(userText, images: userImages);
   }
