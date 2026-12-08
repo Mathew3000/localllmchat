@@ -19,6 +19,11 @@ class Conversation {
   /// locked once the first message is sent. Null only for legacy chats
   /// (migrated to the default personality on first load).
   String? personalityId;
+  /// Backend context compaction: the AI sees [summary] instead of every
+  /// message up to and including [summaryUptoId]. The chat itself still
+  /// shows all messages. Null when nothing was compacted.
+  String? summary;
+  String? summaryUptoId;
   /// Transient: true when the backend reports that a generation is actively
   /// in progress for this conversation.  Never stored locally.
   bool isGenerating;
@@ -34,6 +39,8 @@ class Conversation {
     this.assistantBubbleColor,
     this.lastPromptTokens,
     this.personalityId,
+    this.summary,
+    this.summaryUptoId,
     this.isGenerating = false,
   })  : id = id ?? const Uuid().v4(),
         title = title ?? 'New Chat',

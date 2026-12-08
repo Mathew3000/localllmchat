@@ -74,6 +74,14 @@ class Conversation(Base):
     user_bubble_color: Mapped[int | None] = mapped_column(Integer, nullable=True)
     assistant_bubble_color: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Context compaction: an LLM-written summary that replaces every message up
+    # to and including summary_upto_id in the prompt. The user still sees the
+    # full history; only the model gets the summary instead.
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_upto_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    summary_upto_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow
     )

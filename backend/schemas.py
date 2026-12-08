@@ -94,6 +94,10 @@ class ConversationSummary(BaseModel):
 
 class ConversationDetail(ConversationSummary):
     messages: list[MessageOut] = []
+    # Context compaction: the model sees `summary` instead of every message up
+    # to and including summary_upto_id. Null when nothing was compacted.
+    summary: str | None = None
+    summary_upto_id: str | None = None
 
 
 class CreateConversationRequest(BaseModel):

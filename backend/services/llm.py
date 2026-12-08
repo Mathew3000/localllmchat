@@ -30,6 +30,7 @@ from sqlalchemy import select
 from models import Conversation, Message, UserSettings
 from services.ws_hub import hub
 from services.mcp import AnyMcpClient, fetch_memory_context, load_tools_from_settings
+from services import compaction
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,22 @@ def _extract_thinking(text: str) -> tuple[str | None, str]:
     return (thinking or None), main
 
 
+def llm_endpoint(settings: dict) -> tuple[str, str, dict[str, str]]:
+    """(base_url, model, headers) for the user's configured LLM server."""
+    # The app syncs the LLM endpoint as "baseUrlHome" (Away URL is irrelevant
+    # for the backend — it lives on the same network as the LLM server).
+    # Fall back to legacy "baseUrl" key for older settings payloads.
+    base_url = (
+        settings.get("baseUrlHome")
+        or settings.get("baseUrl")
+        or "http://localhost:5000/v1"
+    ).rstrip("/")
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key := settings.get("apiKey", ""):
+        headers["Authorization"] = f"Bearer {api_key}"
+    return base_url, settings.get("selectedModel", ""), headers
+
+
 def _build_messages(
     history: list[Message],
     settings: dict,
@@ -93,8 +110,15 @@ def _build_messages(
     memory_context: str | None = None,
     client_datetime: str | None = None,
     system_prompt_override: str | None = None,
+    summary: str | None = None,
+    trim_total_turns: int | None = None,
 ) -> list[dict]:
-    """Convert ORM message list to OpenAI chat/completions payload."""
+    """Convert ORM message list to OpenAI chat/completions payload.
+
+    `history` must already exclude messages covered by `summary` (see
+    compaction.active_history). `trim_total_turns` is passed through to
+    compaction.tool_result_trims.
+    """
     messages: list[dict] = []
     preserve_thinking: bool = bool(settings.get("preserveThinking", False))
 
@@ -120,6 +144,13 @@ def _build_messages(
             + "\n\nUse the memory tools to look up more details or save new "
               "information you learn about the user during this conversation."
         )
+    if summary:
+        # Last in the system prompt so everything before it stays cacheable.
+        system_prompt += (
+            "\n\n---\n**Summary of the earlier part of this conversation** "
+            "(the older messages were condensed to save context; the user "
+            "still sees them in full):\n\n" + summary
+        )
     if system_prompt.strip():
         messages.append({"role": "system", "content": system_prompt.strip()})
 
@@ -127,6 +158,8 @@ def _build_messages(
     # heuristic (mcpServers configured in settings).
     if tools_enabled is None:
         tools_enabled = bool(settings.get("mcpServers"))
+
+    trims = compaction.tool_result_trims(history, trim_total_turns) if tools_enabled else {}
 
     for msg in history:
         if msg.role == "system":
@@ -147,7 +180,7 @@ def _build_messages(
             # Tool result message
             m["role"] = "tool"
             m["tool_call_id"] = msg.tool_call_id
-            m["content"] = msg.content
+            m["content"] = trims.get(msg.id, msg.content)
         elif msg.images and msg.role == "user":
             # Multimodal user message
             content: list[dict] = [
@@ -247,22 +280,9 @@ async def run_generation(
             return
 
         # ── Build LLM config ──────────────────────────────────────────────────
-        # The app syncs the LLM endpoint as "baseUrlHome" (Away URL is irrelevant
-        # for the backend — it lives on the same network as the LLM server).
-        # Fall back to legacy "baseUrl" key for older settings payloads.
-        base_url = (
-            settings.get("baseUrlHome")
-            or settings.get("baseUrl")
-            or "http://localhost:5000/v1"
-        ).rstrip("/")
-        model = settings.get("selectedModel", "")
+        base_url, model, headers = llm_endpoint(settings)
         temperature = float(settings.get("temperature", 0.7))
         max_tokens = int(settings.get("maxTokens", 4096))
-        api_key = settings.get("apiKey", "")
-
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
 
         # ── Backend-side MCP ──────────────────────────────────────────────────
         # When the client sends no tools, the backend reads mcpServers from the
@@ -318,6 +338,14 @@ async def run_generation(
             "message_id": assistant_msg.id,
         })
 
+        # A compaction started after the previous reply may still be running;
+        # wait for it so this request already uses the shorter prompt.
+        if hub.is_compacting(conversation_id):
+            await hub.wait_compaction(
+                conversation_id, compaction.WAIT_FOR_COMPACTION_S
+            )
+            await db.refresh(conv)
+
         # ── Tool-call agentic loop ────────────────────────────────────────────
         for _iteration in range(MAX_TOOL_ITERATIONS):
             content_buf = []
@@ -333,7 +361,9 @@ async def run_generation(
                 .where(Message.id != assistant_msg.id)
                 .order_by(Message.created_at)
             )
-            history = list(result.scalars().all())
+            history = compaction.active_history(
+                conv, list(result.scalars().all())
+            )
 
             payload: dict = {
                 "model": model,
@@ -344,6 +374,7 @@ async def run_generation(
                     memory_context=memory_context,
                     client_datetime=client_datetime,
                     system_prompt_override=system_prompt_override,
+                    summary=conv.summary,
                 ),
                 "stream": True,
                 "stream_options": {"include_usage": True},
@@ -672,6 +703,22 @@ async def run_generation(
             if usage_data:
                 complete_payload["usage"] = usage_data
             await _send(complete_payload)
+
+            # ── Auto-compaction ───────────────────────────────────────────────
+            # Runs in the background right after the reply, while the user
+            # reads it; the next message waits for it (see above).
+            if usage_data:
+                used = usage_data.get("total_tokens") or (
+                    (usage_data.get("prompt_tokens") or 0)
+                    + (usage_data.get("completion_tokens") or 0)
+                )
+                if compaction.should_compact(settings, used):
+                    compaction.schedule_compaction(
+                        user_id, conversation_id, settings,
+                        tools=tools,
+                        memory_context=memory_context,
+                        system_prompt_override=system_prompt_override,
+                    )
             return  # done
 
         # ── Max iterations reached ────────────────────────────────────────────

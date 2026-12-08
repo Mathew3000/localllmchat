@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
 import '../models/conversation.dart';
 import '../models/mcp_server.dart';
+import '../models/message.dart';
 import '../providers/app_provider.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/tool_bubble.dart';
@@ -255,6 +257,10 @@ class _ChatScreenState extends State<ChatScreen> {
             onClearQueue: p.clearQueue,
             promptTokens: p.activePromptTokens,
             contextWindowTokens: p.settings.contextWindowTokens,
+            isCompacting: p.activeIsCompacting,
+            autoCompacts: p.settings.useBackend,
+            onCompact:
+                p.canCompactActive ? p.compactActiveConversation : null,
             fileMcpEnabled: p.fileMcpEnabled,
             fileMcpFolder: p.fileMcpFolder,
             onPickFolder: p.setFileMcpFolder,
@@ -565,39 +571,120 @@ class _MessageList extends StatelessWidget {
           itemCount: conv.messages.length,
           itemBuilder: (_, i) {
             final msg = conv.messages[i];
-            if (msg.isToolResult) {
-              return ToolBubble(message: msg);
-            }
-            Widget bubble() => MessageBubble(
-              message: msg,
-              userBubbleColor: userColor,
-              assistantBubbleColor: aiColor,
-              highlightColor: p.settings.highlightColor != null
-                  ? Color(p.settings.highlightColor!)
-                  : null,
-              onDelete: p.isStreaming
-                  ? null // disable during streaming
-                  : (withResponse) => p.deleteMessage(
-                        msg.id,
-                        andFollowingResponse: withResponse,
-                      ),
-              onRegenerate: p.isStreaming
-                  ? null
-                  : () => p.regenerateFrom(msg),
-            );
-            if (msg.hasToolCalls) {
-              // A reply can contain text (or thinking) before its tool calls;
-              // the saved message holds both, so show the text, then the tools.
-              if (msg.content.trim().isEmpty) return ToolBubble(message: msg);
+            final item = _buildItem(p, msg, userColor, aiColor);
+            // Everything up to here reaches the AI only as a summary.
+            if (msg.id == conv.summaryUptoId && conv.summary != null) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [bubble(), ToolBubble(message: msg)],
+                children: [item, _CompactionDivider(summary: conv.summary!)],
               );
             }
-            return bubble();
+            return item;
           },
         );
       },
+    );
+  }
+
+  Widget _buildItem(
+    AppProvider p,
+    Message msg,
+    Color? userColor,
+    Color? aiColor,
+  ) {
+    if (msg.isToolResult) {
+      return ToolBubble(message: msg);
+    }
+    Widget bubble() => MessageBubble(
+      message: msg,
+      userBubbleColor: userColor,
+      assistantBubbleColor: aiColor,
+      highlightColor: p.settings.highlightColor != null
+          ? Color(p.settings.highlightColor!)
+          : null,
+      onDelete: p.isStreaming
+          ? null // disable during streaming
+          : (withResponse) => p.deleteMessage(
+                msg.id,
+                andFollowingResponse: withResponse,
+              ),
+      onRegenerate: p.isStreaming
+          ? null
+          : () => p.regenerateFrom(msg),
+    );
+    if (msg.hasToolCalls) {
+      // A reply can contain text (or thinking) before its tool calls;
+      // the saved message holds both, so show the text, then the tools.
+      if (msg.content.trim().isEmpty) return ToolBubble(message: msg);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [bubble(), ToolBubble(message: msg)],
+      );
+    }
+    return bubble();
+  }
+}
+
+/// Marks where the AI's memory of the chat switches from a summary to the
+/// actual messages. Tapping it shows the summary.
+class _CompactionDivider extends StatelessWidget {
+  final String summary;
+  const _CompactionDivider({required this.summary});
+
+  void _show(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('What the AI remembers'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'To save memory, the AI sees this summary instead of the '
+                  'messages above the line. You still see all of them.',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                MarkdownBody(data: summary, selectable: true),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final line = Expanded(child: Divider(color: cs.outlineVariant));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          line,
+          TextButton.icon(
+            onPressed: () => _show(context),
+            icon: const Icon(Icons.compress_rounded, size: 16),
+            label: const Text('Summarized for the AI above this line'),
+            style: TextButton.styleFrom(
+              foregroundColor: cs.onSurfaceVariant,
+              textStyle: Theme.of(context).textTheme.labelSmall,
+            ),
+          ),
+          line,
+        ],
+      ),
     );
   }
 }

@@ -55,6 +55,27 @@ class BEMessageComplete extends BackendEvent {
   });
 }
 
+/// Context compaction on the server: started, finished ([summary] set) or
+/// failed (both null, [done] false).
+class BECompaction extends BackendEvent {
+  final String conversationId;
+  final bool running;
+  final bool done;
+  final String? summary;
+  final String? summaryUptoId;
+  final int? promptTokens;
+  final String? detail;
+  const BECompaction({
+    required this.conversationId,
+    this.running = false,
+    this.done = false,
+    this.summary,
+    this.summaryUptoId,
+    this.promptTokens,
+    this.detail,
+  });
+}
+
 class BEError extends BackendEvent {
   final String? conversationId;
   final String detail;
@@ -490,6 +511,24 @@ class BackendService {
             callId: msg['call_id'] as String,
             content: msg['content'] as String? ?? '',
           ));
+        case 'compaction_start':
+          _events.add(BECompaction(
+            conversationId: msg['conversation_id'] as String,
+            running: true,
+          ));
+        case 'conversation_compacted':
+          _events.add(BECompaction(
+            conversationId: msg['conversation_id'] as String,
+            done: true,
+            summary: msg['summary'] as String?,
+            summaryUptoId: msg['summary_upto_id'] as String?,
+            promptTokens: msg['prompt_tokens'] as int?,
+          ));
+        case 'compaction_failed':
+          _events.add(BECompaction(
+            conversationId: msg['conversation_id'] as String,
+            detail: msg['detail'] as String?,
+          ));
         case 'pong':
           break; // ignore keepalive replies
       }
@@ -550,6 +589,23 @@ class BackendService {
       'call_id': callId,
       'content': content,
       'is_error': isError,
+    });
+  }
+
+  /// Asks the server to summarise the older part of the conversation now.
+  /// [systemPrompt] and [tools] should match what a normal message sends so
+  /// the server can reuse its prompt cache.
+  Future<void> compactConversation(
+    String conversationId, {
+    String? systemPrompt,
+    List<Map<String, dynamic>> tools = const [],
+  }) async {
+    await ensureConnected();
+    _send({
+      'type': 'compact',
+      'conversation_id': conversationId,
+      if (systemPrompt != null) 'system_prompt': systemPrompt,
+      if (tools.isNotEmpty) 'tools': tools,
     });
   }
 
@@ -895,6 +951,8 @@ class BackendService {
       userBubbleColor: j['user_bubble_color'] as int?,
       assistantBubbleColor: j['assistant_bubble_color'] as int?,
       lastPromptTokens: j['last_prompt_tokens'] as int?,
+      summary: j['summary'] as String?,
+      summaryUptoId: j['summary_upto_id'] as String?,
       isGenerating: j['is_generating'] as bool? ?? false,
     );
   }

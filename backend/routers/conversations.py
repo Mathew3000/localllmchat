@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dependencies import get_current_user, get_db
 from models import Conversation, Message, User, UserSettings
 from services.ws_hub import hub
+from services import compaction
 from schemas import (
     ConversationDetail,
     ConversationSummary,
@@ -179,6 +180,11 @@ async def delete_message(
     if not msg or msg.conversation_id != conv_id:
         raise HTTPException(status_code=404, detail="Message not found")
 
+    # Deleting something the summary covers (e.g. regenerating an old reply)
+    # makes the summary describe a history that no longer exists — drop it;
+    # the next auto-compaction writes a fresh one.
+    if compaction.summary_covers(conv, msg):
+        compaction.clear_summary(conv)
     await db.delete(msg)
     await db.commit()
 

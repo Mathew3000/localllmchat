@@ -18,6 +18,9 @@ _MIGRATIONS = [
     "ALTER TABLE conversations ADD COLUMN user_bubble_color INTEGER",
     "ALTER TABLE conversations ADD COLUMN assistant_bubble_color INTEGER",
     "ALTER TABLE conversations ADD COLUMN last_prompt_tokens INTEGER",
+    "ALTER TABLE conversations ADD COLUMN summary TEXT",
+    "ALTER TABLE conversations ADD COLUMN summary_upto_id VARCHAR",
+    "ALTER TABLE conversations ADD COLUMN summary_upto_at TIMESTAMP",
     "ALTER TABLE users ADD COLUMN totp_secret TEXT",
     "ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0",
 ]

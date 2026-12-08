@@ -39,6 +39,13 @@ class ChatInput extends StatefulWidget {
   final int? promptTokens;
   final int? contextWindowTokens;
 
+  /// Context compaction (LoomChat server only): [isCompacting] shows a
+  /// spinner in the ring, [autoCompacts] adjusts the ring's advice and
+  /// [onCompact] (when non-null) offers "Shorten now".
+  final bool isCompacting;
+  final bool autoCompacts;
+  final VoidCallback? onCompact;
+
   // ── Built-in file MCP ────────────────────────────────────────────────────
   /// When true a folder-picker button is shown next to the image button.
   final bool fileMcpEnabled;
@@ -62,6 +69,9 @@ class ChatInput extends StatefulWidget {
     required this.onClearQueue,
     this.promptTokens,
     this.contextWindowTokens,
+    this.isCompacting = false,
+    this.autoCompacts = false,
+    this.onCompact,
     this.fileMcpEnabled = false,
     this.fileMcpFolder,
     this.onPickFolder,
@@ -497,6 +507,9 @@ class _ChatInputState extends State<ChatInput> {
                 _ContextRing(
                   promptTokens: widget.promptTokens!,
                   contextWindowTokens: widget.contextWindowTokens!,
+                  isCompacting: widget.isCompacting,
+                  autoCompacts: widget.autoCompacts,
+                  onCompact: widget.onCompact,
                 ),
               _ActionButton(
                 isStreaming: widget.isStreaming,
@@ -801,10 +814,16 @@ class _QueueChip extends StatelessWidget {
 class _ContextRing extends StatelessWidget {
   final int promptTokens;
   final int contextWindowTokens;
+  final bool isCompacting;
+  final bool autoCompacts;
+  final VoidCallback? onCompact;
 
   const _ContextRing({
     required this.promptTokens,
     required this.contextWindowTokens,
+    this.isCompacting = false,
+    this.autoCompacts = false,
+    this.onCompact,
   });
 
   String _fmt(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
@@ -820,16 +839,24 @@ class _ContextRing extends StatelessWidget {
             ? cs.tertiary
             : cs.error;
 
-    final message = ratio < 0.7
-        ? 'The AI can remember this whole chat ($pct% of its memory used).'
-        : ratio < 0.9
-            ? 'This chat is getting long ($pct% of the AI\'s memory used). '
-                'Consider starting a new chat soon.'
-            : 'This chat is almost too long for the AI to remember ($pct%). '
-                'Start a new chat for best results.';
+    final message = isCompacting
+        ? 'The AI is summarizing the older part of this chat to free up '
+            'memory. You still see every message.'
+        : ratio < 0.7
+            ? 'The AI can remember this whole chat ($pct% of its memory used).'
+            : autoCompacts
+                ? 'This chat is getting long ($pct% of the AI\'s memory used). '
+                    'Older parts are summarized for the AI automatically.'
+                : ratio < 0.9
+                    ? 'This chat is getting long ($pct% of the AI\'s memory used). '
+                        'Consider starting a new chat soon.'
+                    : 'This chat is almost too long for the AI to remember ($pct%). '
+                        'Start a new chat for best results.';
 
     return Tooltip(
-      message: 'Chat memory: $pct% used',
+      message: isCompacting
+          ? 'Summarizing older messages…'
+          : 'Chat memory: $pct% used',
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: () => ScaffoldMessenger.of(context).showSnackBar(
@@ -837,7 +864,10 @@ class _ContextRing extends StatelessWidget {
             content: Text(
                 '$message\n(${_fmt(promptTokens)} of ${_fmt(contextWindowTokens)} tokens)'),
             behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 6),
+            action: onCompact == null || isCompacting
+                ? null
+                : SnackBarAction(label: 'Shorten now', onPressed: onCompact!),
           ),
         ),
         child: Padding(
@@ -846,7 +876,7 @@ class _ContextRing extends StatelessWidget {
             width: 22,
             height: 22,
             child: CircularProgressIndicator(
-              value: ratio == 0 ? 0.001 : ratio,
+              value: isCompacting ? null : (ratio == 0 ? 0.001 : ratio),
               strokeWidth: 3,
               backgroundColor: cs.surfaceContainerHighest,
               color: color,

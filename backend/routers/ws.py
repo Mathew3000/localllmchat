@@ -33,7 +33,8 @@ from auth import decode_token, decrypt_value
 from database import AsyncSessionLocal
 from models import Conversation, Message, User, UserSettings
 from routers.settings import _decrypt_settings
-from services.llm import run_generation
+from services.llm import _memory_cache, run_generation
+from services import compaction
 from services.ws_hub import hub
 
 router = APIRouter(tags=["websocket"])
@@ -196,6 +197,35 @@ async def websocket_endpoint(
                         call_id,
                         {"content": tool_content, "is_error": is_error},
                     )
+
+            # ── Manual "compact now" ──────────────────────────────────────────
+            elif msg_type == "compact":
+                conv_id = msg.get("conversation_id")
+                conv = await db.get(Conversation, conv_id) if conv_id else None
+                if conv is None or conv.user_id != user.id:
+                    await websocket.send_json(
+                        {"type": "error", "detail": "Conversation not found"}
+                    )
+                    continue
+                if hub.is_generating(conv_id):
+                    await websocket.send_json({
+                        "type": "compaction_failed",
+                        "conversation_id": conv_id,
+                        "detail": "A reply is still being generated",
+                    })
+                    continue
+                us = await db.get(UserSettings, user.id)
+                settings_data = _decrypt_settings(dict(us.data) if us else {})
+                # Same prompt inputs as a normal request so the summary call
+                # reuses the cached prefix.
+                compaction.schedule_compaction(
+                    user.id, conv_id, settings_data,
+                    tools=msg.get("tools") or None,
+                    memory_context=_memory_cache.get(conv_id)
+                    or msg.get("memory_context") or None,
+                    system_prompt_override=msg.get("system_prompt"),
+                    force=True,
+                )
 
             # ── Cancel in-flight generation ───────────────────────────────────
             elif msg_type == "cancel":

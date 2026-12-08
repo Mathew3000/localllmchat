@@ -25,6 +25,8 @@ class ConnectionManager:
         self._tool_futures: dict[str, "asyncio.Future[dict]"] = {}
         # conversation_id -> user_id (for generation_start replay on reconnect)
         self._conv_user: dict[str, str] = {}
+        # conversation_id -> running context-compaction task
+        self._compactions: dict[str, asyncio.Task] = {}
 
     # ── Connection lifecycle ──────────────────────────────────────────────────
 
@@ -82,6 +84,40 @@ class ConnectionManager:
     def is_generating(self, conversation_id: str) -> bool:
         task = self._tasks.get(conversation_id)
         return task is not None and not task.done()
+
+    # ── Background compaction ─────────────────────────────────────────────────
+
+    def register_compaction(self, conversation_id: str, task: asyncio.Task) -> None:
+        self._compactions[conversation_id] = task
+        task.add_done_callback(
+            lambda t, cid=conversation_id: (
+                self._compactions.pop(cid, None)
+                if self._compactions.get(cid) is t
+                else None
+            )
+        )
+
+    def is_compacting(self, conversation_id: str) -> bool:
+        task = self._compactions.get(conversation_id)
+        return task is not None and not task.done()
+
+    async def wait_compaction(self, conversation_id: str, timeout: float) -> None:
+        """Wait for a running compaction so the next request uses its result.
+
+        Gives up after `timeout`; the compaction keeps running and the request
+        simply goes out uncompacted.
+        """
+        task = self._compactions.get(conversation_id)
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout)
+        except asyncio.CancelledError:
+            if task.done():
+                return
+            raise
+        except Exception:
+            pass
 
     # ── Tool-result relay ─────────────────────────────────────────────────────
 

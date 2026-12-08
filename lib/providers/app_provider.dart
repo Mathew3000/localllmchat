@@ -135,6 +135,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   // ── Token usage (prompt tokens per conversation) ──────────────────────────
   /// Last known prompt token count per conversation ID.
   final Map<String, int> _promptTokens = {};
+  /// Conversations the server is currently compacting (summarising).
+  final Set<String> _compacting = {};
   final Map<String, int> _completionTokens = {};
 
   // ── Getters ───────────────────────────────────────────────────────────────
@@ -163,6 +165,51 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_activeConversation == null) return null;
     return _promptTokens[_activeConversation!.id]
         ?? _activeConversation!.lastPromptTokens;
+  }
+
+  /// True while the server summarises the active conversation.
+  bool get activeIsCompacting =>
+      _activeConversation != null &&
+      _compacting.contains(_activeConversation!.id);
+
+  /// "Compact now" needs the LoomChat server and at least two exchanges.
+  bool get canCompactActive {
+    final conv = _activeConversation;
+    if (conv == null || !_settings.useBackend || _backend == null) return false;
+    if (_isStreaming || _compacting.contains(conv.id)) return false;
+    return conv.messages.where((m) => m.role == Role.user).length >= 2;
+  }
+
+  /// Asks the server to summarise everything but the newest exchange for the
+  /// AI. The chat itself keeps showing every message.
+  Future<void> compactActiveConversation() async {
+    final conv = _activeConversation;
+    if (conv == null || !canCompactActive) return;
+    _compacting.add(conv.id);
+    notifyListeners();
+    try {
+      await _backend!.compactConversation(
+        conv.id,
+        systemPrompt: _effectiveSystemPrompt(),
+      );
+    } catch (e) {
+      _compacting.remove(conv.id);
+      _error = 'Could not shorten the chat: $e';
+      notifyListeners();
+    }
+  }
+
+  /// The AI's summary replaces every message up to [Conversation.summaryUptoId].
+  /// Deleting one of those (or the cutoff itself) makes the server drop the
+  /// summary — mirror that locally so the divider disappears too.
+  void _dropSummaryIfCovered(Conversation conv, int firstDeletedIdx) {
+    final upto = conv.summaryUptoId;
+    if (upto == null) return;
+    final cutIdx = conv.messages.indexWhere((m) => m.id == upto);
+    if (cutIdx < 0 || firstDeletedIdx <= cutIdx) {
+      conv.summary = null;
+      conv.summaryUptoId = null;
+    }
   }
 
   /// Completion tokens from the last turn in the active conversation.
@@ -1710,6 +1757,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     final idx = msgs.indexWhere((m) => m.id == id);
     if (idx == -1) return;
 
+    _dropSummaryIfCovered(conv, idx);
     final idsToDelete = <String>[];
     if (andFollowingResponse) {
       int end = idx + 1;
@@ -1766,6 +1814,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // Delete from deleteFrom to end.
+    _dropSummaryIfCovered(conv, deleteFrom);
     final toDelete = msgs.sublist(deleteFrom).map((m) => m.id).toList();
     msgs.removeRange(deleteFrom, msgs.length);
     notifyListeners();
@@ -2087,6 +2136,30 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
           _processNextInQueue();
         }
+
+      case final BECompaction ev:
+        final cid = ev.conversationId;
+        if (ev.running) {
+          _compacting.add(cid);
+        } else {
+          _compacting.remove(cid);
+          if (ev.done) {
+            final conv = _conversationById(cid);
+            if (conv != null) {
+              conv.summary = ev.summary;
+              conv.summaryUptoId = ev.summaryUptoId;
+              if (ev.promptTokens != null) {
+                conv.lastPromptTokens = ev.promptTokens;
+              }
+            }
+            if (ev.promptTokens != null) {
+              _promptTokens[cid] = ev.promptTokens!;
+            }
+          } else if (ev.detail != null && cid == _activeConversation?.id) {
+            _error = 'Could not shorten the chat: ${ev.detail}';
+          }
+        }
+        notifyListeners();
 
       case BECancelled(conversationId: final cid):
         if (cid == _streamingBackendConvId) {
