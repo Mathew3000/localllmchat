@@ -565,10 +565,10 @@ class _MessageList extends StatelessWidget {
           itemCount: conv.messages.length,
           itemBuilder: (_, i) {
             final msg = conv.messages[i];
-            if (msg.hasToolCalls || msg.isToolResult) {
+            if (msg.isToolResult) {
               return ToolBubble(message: msg);
             }
-            return MessageBubble(
+            Widget bubble() => MessageBubble(
               message: msg,
               userBubbleColor: userColor,
               assistantBubbleColor: aiColor,
@@ -585,6 +585,16 @@ class _MessageList extends StatelessWidget {
                   ? null
                   : () => p.regenerateFrom(msg),
             );
+            if (msg.hasToolCalls) {
+              // A reply can contain text (or thinking) before its tool calls;
+              // the saved message holds both, so show the text, then the tools.
+              if (msg.content.trim().isEmpty) return ToolBubble(message: msg);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [bubble(), ToolBubble(message: msg)],
+              );
+            }
+            return bubble();
           },
         );
       },
