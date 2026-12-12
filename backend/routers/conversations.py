@@ -224,20 +224,14 @@ def _extract_title(raw: str) -> str:
     return candidate.strip().strip("\"'`")
 
 
-@router.post("/{conv_id}/generate-title")
-async def generate_title(
-    conv_id: str,
-    req: GenerateTitleRequest,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """Ask the LLM for a short title, persist it, and return it."""
-    conv = await db.get(Conversation, conv_id)
-    _own_or_404(conv, user)
+# Titles generated before the first response (see ws.py). The client still calls
+# generate-title after the first exchange; answering from here avoids a second
+# LLM request that would evict the freshly built prompt cache (single slot).
+PRETITLED: dict[str, str] = {}
 
-    us = await db.get(UserSettings, user.id)
-    settings: dict = dict(us.data) if us else {}
 
+async def request_title(settings: dict, first_message: str) -> str:
+    """Ask the LLM for a short title. Raises on any failure."""
     # Mirror llm.py's resolution order so the same LLM is always used.
     base_url = (
         settings.get("baseUrlHome")
@@ -253,7 +247,7 @@ async def generate_title(
 
     prompt = (
         "Generate a short conversation title (max 6 words) for a chat that "
-        f"starts with: {req.first_message}"
+        f"starts with: {first_message}"
     )
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
@@ -278,12 +272,8 @@ async def generate_title(
                 "stream": False,
                 # Reasoning models (e.g. Qwen3) can spend several hundred
                 # tokens on their <think>/reasoning_content trace before
-                # emitting the actual TITLE line — too small a budget
-                # truncates mid-thought and the fallback picks up a fragment
-                # of the reasoning instead of the title.
+                # emitting the actual TITLE line.
                 "max_tokens": 1024,
-                # Disable thinking mode for models that support this flag
-                # (e.g. Qwen3 on vLLM). Ignored by other backends.
                 "enable_thinking": False,
                 "chat_template_kwargs": {"enable_thinking": False},
             },
@@ -294,8 +284,6 @@ async def generate_title(
 
     try:
         msg = resp.json()["choices"][0]["message"]
-        # Prefer content; fall back to reasoning_content for models that emit
-        # their final answer there (e.g. some Qwen3 configs).
         raw: str = msg.get("content") or msg.get("reasoning_content") or ""
     except (KeyError, IndexError, ValueError):
         raise HTTPException(status_code=502, detail="Unexpected LLM response")
@@ -305,6 +293,27 @@ async def generate_title(
         raise HTTPException(status_code=502, detail="LLM returned empty title")
     if len(title) > 60:
         title = title[:60].rstrip() + "…"
+    return title
+
+
+@router.post("/{conv_id}/generate-title")
+async def generate_title(
+    conv_id: str,
+    req: GenerateTitleRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Ask the LLM for a short title, persist it, and return it."""
+    conv = await db.get(Conversation, conv_id)
+    _own_or_404(conv, user)
+
+    pre = PRETITLED.pop(conv_id, None)
+    if pre:
+        return {"title": pre}
+
+    us = await db.get(UserSettings, user.id)
+    settings: dict = dict(us.data) if us else {}
+    title = await request_title(settings, req.first_message)
 
     conv.title = title
     conv.updated_at = datetime.now(timezone.utc)

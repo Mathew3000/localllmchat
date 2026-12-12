@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 
 import jwt
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import decode_token, decrypt_value
@@ -35,6 +36,7 @@ from models import Conversation, Message, User, UserSettings
 from routers.settings import _decrypt_settings
 from services.llm import _memory_cache, run_generation
 from services import compaction
+from routers.conversations import PRETITLED, request_title
 from services.ws_hub import hub
 
 router = APIRouter(tags=["websocket"])
@@ -64,6 +66,34 @@ async def _auth(token: str) -> tuple[User, AsyncSession]:
     except (jwt.InvalidTokenError, ValueError):
         await db.close()
         raise
+
+
+async def _pretitle(task_db, conv_id: str, settings: dict, first_message: str) -> None:
+    """Generate the title *before* the first response.
+
+    llama.cpp runs a single slot: a title request sent after the response
+    overwrites the freshly built prompt cache. Before the response there is
+    nothing worth keeping, so it is free. Failures are ignored (the client
+    falls back to its own generate-title call).
+    """
+    if not first_message.strip():
+        return
+    try:
+        n_user = (await task_db.execute(
+            select(func.count()).select_from(Message).where(
+                Message.conversation_id == conv_id, Message.role == "user")
+        )).scalar_one()
+        if n_user != 1:
+            return
+        title = await request_title(settings, first_message)
+        conv = await task_db.get(Conversation, conv_id)
+        if conv is not None:
+            conv.title = title
+            await task_db.commit()
+            PRETITLED[conv_id] = title
+    except Exception:
+        pass
+
 
 
 @router.websocket("/ws")
@@ -170,9 +200,11 @@ async def websocket_endpoint(
                     cdt: str | None = client_datetime,
                     sp: str | None = system_prompt,
                     ams: list[str] | None = active_mcp_server_ids,
+                    fm: str = content,
                 ) -> None:
                     task_db = AsyncSessionLocal()
                     try:
+                        await _pretitle(task_db, cid, s, fm)
                         await run_generation(
                             task_db, uid, cid, s, tools=t, memory_context=mc,
                             client_datetime=cdt, system_prompt_override=sp,
