@@ -68,6 +68,9 @@ async def _auth(token: str) -> tuple[User, AsyncSession]:
         raise
 
 
+PRETITLE_TIMEOUT_S = 90.0
+
+
 async def _pretitle(task_db, conv_id: str, settings: dict, first_message: str) -> None:
     """Generate the title *before* the first response.
 
@@ -85,7 +88,9 @@ async def _pretitle(task_db, conv_id: str, settings: dict, first_message: str) -
         )).scalar_one()
         if n_user != 1:
             return
-        title = await request_title(settings, first_message)
+        # No reply (and no prompt cache) exists yet, so waiting is free. A cold
+        # llama.cpp server can need well over 15 s for its first request.
+        title = await request_title(settings, first_message, timeout=PRETITLE_TIMEOUT_S)
         conv = await task_db.get(Conversation, conv_id)
         if conv is not None:
             conv.title = title

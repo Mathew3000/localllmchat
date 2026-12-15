@@ -230,7 +230,9 @@ def _extract_title(raw: str) -> str:
 PRETITLED: dict[str, str] = {}
 
 
-async def request_title(settings: dict, first_message: str) -> str:
+async def request_title(
+    settings: dict, first_message: str, timeout: float = 15.0
+) -> str:
     """Ask the LLM for a short title. Raises on any failure."""
     # Mirror llm.py's resolution order so the same LLM is always used.
     base_url = (
@@ -250,7 +252,7 @@ async def request_title(settings: dict, first_message: str) -> str:
         f"starts with: {first_message}"
     )
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
         resp = await client.post(
             f"{base_url}/chat/completions",
             headers=headers,
@@ -296,6 +298,18 @@ async def request_title(settings: dict, first_message: str) -> str:
     return title
 
 
+def _fallback_title(first_message: str) -> str:
+    """Title from the first words of the message; no LLM request needed."""
+    words = first_message.split()
+    title = " ".join(words[:6])
+    truncated = len(words) > 6
+    if len(title) > 60:
+        title, truncated = title[:60].rstrip(), True
+    if truncated:
+        title += "…"
+    return title or "New chat"
+
+
 @router.post("/{conv_id}/generate-title")
 async def generate_title(
     conv_id: str,
@@ -310,6 +324,23 @@ async def generate_title(
     pre = PRETITLED.pop(conv_id, None)
     if pre:
         return {"title": pre}
+
+    # Once the assistant has replied, an LLM request here would overwrite the
+    # prompt cache that was just built for this conversation (llama.cpp has a
+    # single slot) and the next turn would have to re-process the whole prompt.
+    # That happens when the pre-title (ws.py) failed, e.g. on a cold server, so
+    # fall back to a title made from the first words instead.
+    replied = (await db.execute(
+        select(Message.id).where(
+            Message.conversation_id == conv_id, Message.role == "assistant"
+        ).limit(1)
+    )).first() is not None
+    if replied:
+        title = _fallback_title(req.first_message)
+        conv.title = title
+        conv.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        return {"title": title}
 
     us = await db.get(UserSettings, user.id)
     settings: dict = dict(us.data) if us else {}
