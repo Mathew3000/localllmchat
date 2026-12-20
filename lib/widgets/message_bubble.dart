@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 import '../models/message.dart';
@@ -85,6 +86,32 @@ class _MdCode extends _MdPart {
   const _MdCode(this.language, this.code);
 }
 
+/// Display math: `\[ … \]` or `$$ … $$`.
+class _MdMath extends _MdPart {
+  final String tex;
+  const _MdMath(this.tex);
+}
+
+final _displayMathRe = RegExp(r'\\\[([\s\S]+?)\\\]|\$\$([\s\S]+?)\$\$');
+
+/// Splits a markdown text part further at display-math blocks.
+void _addTextWithMath(List<_MdPart> parts, String text) {
+  int last = 0;
+  for (final m in _displayMathRe.allMatches(text)) {
+    if (m.start > last) {
+      final before = text.substring(last, m.start);
+      if (before.trim().isNotEmpty) parts.add(_MdText(before));
+    }
+    final tex = (m.group(1) ?? m.group(2) ?? '').trim();
+    if (tex.isNotEmpty) parts.add(_MdMath(tex));
+    last = m.end;
+  }
+  if (last < text.length) {
+    final tail = text.substring(last);
+    if (tail.trim().isNotEmpty) parts.add(_MdText(tail));
+  }
+}
+
 /// Splits [src] into alternating plain-markdown and fenced code-block parts.
 /// Incomplete fences (during streaming) fall through as plain text.
 List<_MdPart> _splitMarkdownParts(String src) {
@@ -94,15 +121,13 @@ List<_MdPart> _splitMarkdownParts(String src) {
   int last = 0;
   for (final m in re.allMatches(src)) {
     if (m.start > last) {
-      final text = src.substring(last, m.start);
-      if (text.trim().isNotEmpty) parts.add(_MdText(text));
+      _addTextWithMath(parts, src.substring(last, m.start));
     }
     parts.add(_MdCode(m.group(1) ?? '', m.group(2) ?? ''));
     last = m.end;
   }
   if (last < src.length) {
-    final tail = src.substring(last);
-    if (tail.trim().isNotEmpty) parts.add(_MdText(tail));
+    _addTextWithMath(parts, src.substring(last));
   }
   return parts;
 }
@@ -246,6 +271,12 @@ class MessageBubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _CopyButton(onTap: () => _copyToClipboard(context)),
+                if (!isUser && !message.isStreaming && _thinkingText.isNotEmpty)
+                  _CopyButton(
+                    onTap: () => _copyThinking(context),
+                    icon: Icons.psychology_outlined,
+                    tooltip: 'Copy thinking',
+                  ),
                 if (!isUser && onContinue != null && !message.isStreaming)
                   _FooterButton(
                     icon: Icons.fast_forward_rounded,
@@ -434,6 +465,24 @@ class MessageBubble extends StatelessWidget {
     }
   }
 
+  /// The model's reasoning (all `<think>` blocks), empty when there is none.
+  String get _thinkingText => _parseSegments(message.content)
+      .where((s) => s.kind == _SegmentKind.thinking)
+      .map((s) => s.text.trim())
+      .where((t) => t.isNotEmpty)
+      .join('\n\n');
+
+  void _copyThinking(BuildContext context) {
+    Clipboard.setData(ClipboardData(text: _thinkingText));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Thinking copied to clipboard'),
+        duration: Duration(seconds: 1),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   void _copyToClipboard(BuildContext context) {
     Clipboard.setData(ClipboardData(text: _strippedContent(message.content)));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -466,6 +515,16 @@ class MessageBubble extends StatelessWidget {
           dense: true,
         ),
       ),
+      if (!isUser && !message.isStreaming && _thinkingText.isNotEmpty)
+        const PopupMenuItem(
+          value: _MenuAction.copyThinking,
+          child: ListTile(
+            leading: Icon(Icons.psychology_outlined),
+            title: Text('Copy thinking'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+        ),
       if (!isUser && onContinue != null && !message.isStreaming) ...[
         const PopupMenuDivider(),
         const PopupMenuItem(
@@ -515,6 +574,8 @@ class MessageBubble extends StatelessWidget {
     switch (result) {
       case _MenuAction.copy:
         _copyToClipboard(context);
+      case _MenuAction.copyThinking:
+        _copyThinking(context);
       case _MenuAction.regenerate:
         onRegenerate?.call();
       case _MenuAction.continueReply:
@@ -527,7 +588,7 @@ class MessageBubble extends StatelessWidget {
   }
 }
 
-enum _MenuAction { copy, regenerate, continueReply, delete }
+enum _MenuAction { copy, copyThinking, regenerate, continueReply, delete }
 
 // ── Assistant content (segments) ─────────────────────────────────────────────
 
@@ -684,6 +745,71 @@ class _MarkSyntax extends md.InlineSyntax {
   }
 }
 
+// ── Inline math: \( … \) and $ … $ ─────────────────────────────────────────────
+//
+// Runs before markdown's own escapes (custom syntaxes go first), so `\(` is
+// not eaten as an escaped bracket. Single dollars only count as math when
+// they hug the formula (`$x^2$`, not `$5 and $10`).
+
+class _InlineMathSyntax extends md.InlineSyntax {
+  _InlineMathSyntax()
+      : super(
+            r'\\\(([\s\S]+?)\\\)|\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?!\d)');
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final tex = (match[1] ?? match[2] ?? '').trim();
+    if (tex.isEmpty) return false;
+    parser.addNode(md.Element.text('math', tex));
+    return true;
+  }
+}
+
+class _InlineMathBuilder extends MarkdownElementBuilder {
+  final Color color;
+  _InlineMathBuilder({required this.color});
+
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final tex = element.textContent;
+    return Math.tex(
+      tex,
+      mathStyle: MathStyle.text,
+      textStyle: TextStyle(fontSize: 15, color: color),
+      onErrorFallback: (_) => Text(
+        '\\($tex\\)',
+        style: (preferredStyle ?? const TextStyle()).copyWith(color: color),
+      ),
+    );
+  }
+}
+
+/// A display formula on its own line; scrolls sideways when too wide.
+class _MathBlock extends StatelessWidget {
+  final String tex;
+  final Color color;
+  const _MathBlock({required this.tex, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Math.tex(
+          tex,
+          mathStyle: MathStyle.display,
+          textStyle: TextStyle(fontSize: 16, color: color),
+          onErrorFallback: (_) => SelectableText(
+            '\\[$tex\\]',
+            style: TextStyle(fontFamily: 'monospace', color: color),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ── Builder that renders <mark> elements with highlight bg + contrast text ────
 
 class _MarkBuilder extends MarkdownElementBuilder {
@@ -738,14 +864,17 @@ class _MarkdownContent extends StatelessWidget {
         (m) => '==${m[1]}==',
       );
 
+  Color get _textColor => theme.colorScheme.onSurface;
+
   MarkdownBody _markdownBody(String data, Color highlightBg, Color highlightFg) {
     return MarkdownBody(
       data: data,
       selectable: true,
       softLineBreak: softLineBreak,
-      inlineSyntaxes: [_MarkSyntax()],
+      inlineSyntaxes: [_InlineMathSyntax(), _MarkSyntax()],
       builders: {
         'mark': _MarkBuilder(bg: highlightBg, fg: highlightFg),
+        'math': _InlineMathBuilder(color: _textColor),
       },
       onTapLink: (text, href, title) async {
         if (href == null) return;
@@ -813,6 +942,9 @@ class _MarkdownContent extends StatelessWidget {
       children: parts.map((part) {
         if (part is _MdText && part.text.isNotEmpty) {
           return _markdownBody(_preprocess(part.text), highlightBg, highlightFg);
+        }
+        if (part is _MdMath) {
+          return _MathBlock(tex: part.tex, color: _textColor);
         }
         if (part is _MdCode) {
           return Padding(
@@ -1271,7 +1403,13 @@ class _TypingIndicatorState extends State<_TypingIndicator>
 
 class _CopyButton extends StatefulWidget {
   final VoidCallback onTap;
-  const _CopyButton({required this.onTap});
+  final IconData icon;
+  final String tooltip;
+  const _CopyButton({
+    required this.onTap,
+    this.icon = Icons.copy_rounded,
+    this.tooltip = 'Copy',
+  });
 
   @override
   State<_CopyButton> createState() => _CopyButtonState();
@@ -1291,7 +1429,7 @@ class _CopyButtonState extends State<_CopyButton> {
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return IconButton(
-      tooltip: _copied ? 'Copied' : 'Copy',
+      tooltip: _copied ? 'Copied' : widget.tooltip,
       onPressed: _handleTap,
       visualDensity: VisualDensity.compact,
       iconSize: 16,
@@ -1302,7 +1440,7 @@ class _CopyButtonState extends State<_CopyButton> {
         child: _copied
             ? Icon(Icons.check_rounded,
                 key: const ValueKey('check'), size: 16, color: color)
-            : Icon(Icons.copy_rounded,
+            : Icon(widget.icon,
                 key: const ValueKey('copy'), size: 16, color: color),
       ),
     );
