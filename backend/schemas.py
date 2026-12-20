@@ -68,6 +68,7 @@ class MessageOut(BaseModel):
     images: list[str] = []
     tool_calls: list[dict] | None = None
     tool_call_id: str | None = None
+    truncated: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}

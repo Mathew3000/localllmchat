@@ -235,6 +235,44 @@ async def websocket_endpoint(
                         {"content": tool_content, "is_error": is_error},
                     )
 
+            # ── Continue a reply that hit the max-tokens limit ────────────────
+            elif msg_type == "continue_message":
+                conv_id = msg.get("conversation_id")
+                message_id = msg.get("message_id")
+                conv = await db.get(Conversation, conv_id) if conv_id else None
+                if conv is None or conv.user_id != user.id or not message_id:
+                    await websocket.send_json(
+                        {"type": "error", "detail": "Conversation not found"}
+                    )
+                    continue
+                us = await db.get(UserSettings, user.id)
+                settings_data = _decrypt_settings(dict(us.data) if us else {})
+                hub.cancel_task(conv_id)
+
+                async def _continue(
+                    cid: str = conv_id,
+                    uid: str = user.id,
+                    s: dict = settings_data,
+                    mid: str = message_id,
+                    t: list[dict] = msg.get("tools", []),
+                    sp: str | None = msg.get("system_prompt"),
+                    ams: list[str] | None = msg.get("active_mcp_server_ids"),
+                ) -> None:
+                    task_db = AsyncSessionLocal()
+                    try:
+                        await run_generation(
+                            task_db, uid, cid, s, tools=t,
+                            system_prompt_override=sp,
+                            active_mcp_server_ids=ams,
+                            continue_message_id=mid,
+                        )
+                    finally:
+                        await task_db.close()
+                        hub.unregister_task(cid)
+
+                task = asyncio.create_task(_continue())
+                hub.register_task(conv_id, task, user.id)
+
             # ── Manual "compact now" ──────────────────────────────────────────
             elif msg_type == "compact":
                 conv_id = msg.get("conversation_id")

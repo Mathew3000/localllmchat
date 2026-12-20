@@ -611,6 +611,7 @@ class _MessageList extends StatelessWidget {
       onRegenerate: p.isStreaming
           ? null
           : () => p.regenerateFrom(msg),
+      onContinue: p.canContinue(msg) ? () => p.continueMessage(msg) : null,
     );
     if (msg.hasToolCalls) {
       // A reply can contain text (or thinking) before its tool calls;

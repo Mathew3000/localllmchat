@@ -21,6 +21,7 @@ _MIGRATIONS = [
     "ALTER TABLE conversations ADD COLUMN summary TEXT",
     "ALTER TABLE conversations ADD COLUMN summary_upto_id VARCHAR",
     "ALTER TABLE conversations ADD COLUMN summary_upto_at TIMESTAMP",
+    "ALTER TABLE messages ADD COLUMN truncated BOOLEAN NOT NULL DEFAULT 0",
     "ALTER TABLE users ADD COLUMN totp_secret TEXT",
     "ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0",
 ]

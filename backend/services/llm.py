@@ -103,6 +103,25 @@ def llm_endpoint(settings: dict) -> tuple[str, str, dict[str, str]]:
     return base_url, settings.get("selectedModel", ""), headers
 
 
+_CONTINUE_INSTRUCTION = (
+    "[Automatic note, not from the user: your previous reply was cut off by "
+    "the length limit. Continue it exactly where it stopped. Do not repeat "
+    "anything and do not mention the interruption.]"
+)
+
+
+class _PrefillRejected(Exception):
+    """The LLM server refused a reply prefill; retry another way."""
+
+
+def _visible_for_prefill(text: str) -> str:
+    """Reply text without thinking, keeping trailing whitespace intact so the
+    model continues mid-sentence correctly."""
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text)
+    text = re.sub(r"<think>[\s\S]*", "", text)
+    return text.lstrip()
+
+
 def _build_messages(
     history: list[Message],
     settings: dict,
@@ -229,9 +248,16 @@ async def run_generation(
     client_datetime: str | None = None,
     system_prompt_override: str | None = None,
     active_mcp_server_ids: list[str] | None = None,
+    continue_message_id: str | None = None,
 ) -> None:
     """
     Background task: stream LLM response and persist the result.
+
+    With continue_message_id, an existing reply that hit the max-tokens limit
+    is extended instead of starting a new one: the reply is sent back as an
+    unfinished assistant message (prefill) so the model carries on from the
+    last word; if the server refuses that, a short hidden instruction asks
+    it to continue. New tokens are appended to the same message.
     Designed to survive client disconnects — the task runs to completion
     regardless of WebSocket state.
 
@@ -260,6 +286,8 @@ async def run_generation(
     # grammar-constrained decoding) crash on a large/complex combined tool
     # schema. Prevents retrying more than once per generation.
     tools_retry_used = False
+    # Set while continuing a cut-off reply: {"prior": str, "mode": str}.
+    continuation: dict | None = None
 
     async def _send(data: dict) -> None:
         """Fire-and-forget send; silently swallows send errors."""
@@ -320,23 +348,67 @@ async def run_generation(
                 ", ".join(t.get("function", {}).get("name", "?") for t in tools),
             )
 
-        # ── Create placeholder assistant message ──────────────────────────────
-        assistant_msg = Message(
-            id=str(uuid.uuid4()),
-            conversation_id=conversation_id,
-            role="assistant",
-            content="",
-            created_at=datetime.now(timezone.utc),
-        )
-        db.add(assistant_msg)
-        await db.commit()
+        if continue_message_id:
+            # ── Continue an existing, cut-off reply ───────────────────────────
+            target = await db.get(Message, continue_message_id)
+            last = (await db.execute(
+                select(Message)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at.desc())
+                .limit(1)
+            )).scalar_one_or_none()
+            if (
+                target is None
+                or target.conversation_id != conversation_id
+                or target.role != "assistant"
+                or target.tool_calls
+                or last is None
+                or last.id != target.id
+            ):
+                await _send({
+                    "type": "error",
+                    "conversation_id": conversation_id,
+                    "detail": "Only the last reply can be continued.",
+                })
+                return
+            assistant_msg = target
+            prior = assistant_msg.content or ""
+            await _send({
+                "type": "generation_start",
+                "conversation_id": conversation_id,
+                "message_id": assistant_msg.id,
+            })
+            hub.set_streaming_message(conversation_id, assistant_msg.id)
+            # Cut off while thinking: close the thought and go on to the
+            # answer (an open thought can't be resumed reliably).
+            if prior.rfind("<think>") > prior.rfind("</think>"):
+                prior += "</think>"
+                await _send({
+                    "type": "token",
+                    "conversation_id": conversation_id,
+                    "message_id": assistant_msg.id,
+                    "content": "</think>",
+                })
+            continuation = {"prior": prior, "mode": "prefill"}
+        else:
+            # ── Create placeholder assistant message ──────────────────────────
+            assistant_msg = Message(
+                id=str(uuid.uuid4()),
+                conversation_id=conversation_id,
+                role="assistant",
+                content="",
+                created_at=datetime.now(timezone.utc),
+            )
+            db.add(assistant_msg)
+            await db.commit()
 
-        # Notify client a new message slot exists so it can show a typing indicator
-        await _send({
-            "type": "generation_start",
-            "conversation_id": conversation_id,
-            "message_id": assistant_msg.id,
-        })
+            # Notify client a new message slot exists so it can show a typing indicator
+            await _send({
+                "type": "generation_start",
+                "conversation_id": conversation_id,
+                "message_id": assistant_msg.id,
+            })
+            hub.set_streaming_message(conversation_id, assistant_msg.id)
 
         # A compaction started after the previous reply may still be running;
         # wait for it so this request already uses the shorter prompt.
@@ -348,11 +420,12 @@ async def run_generation(
 
         # ── Tool-call agentic loop ────────────────────────────────────────────
         for _iteration in range(MAX_TOOL_ITERATIONS):
-            content_buf = []
+            content_buf = [continuation["prior"]] if continuation else []
             tool_call_accum: dict[int, dict] = {}
             in_thinking = False
             thinking_closed = False
             usage_data: dict | None = None
+            finish_reason: str | None = None
 
             # Load current history, excluding the empty placeholder
             result = await db.execute(
@@ -365,17 +438,29 @@ async def run_generation(
                 conv, list(result.scalars().all())
             )
 
+            llm_messages = _build_messages(
+                history,
+                settings,
+                tools_enabled=bool(tools),
+                memory_context=memory_context,
+                client_datetime=client_datetime,
+                system_prompt_override=system_prompt_override,
+                summary=conv.summary,
+            )
+            if continuation:
+                # Nothing visible yet (cut off while thinking): a normal
+                # request produces the answer.
+                visible = _visible_for_prefill(continuation["prior"])
+                if visible:
+                    llm_messages.append({"role": "assistant", "content": visible})
+                    if continuation["mode"] == "instruction":
+                        llm_messages.append(
+                            {"role": "user", "content": _CONTINUE_INSTRUCTION}
+                        )
+
             payload: dict = {
                 "model": model,
-                "messages": _build_messages(
-                    history,
-                    settings,
-                    tools_enabled=bool(tools),
-                    memory_context=memory_context,
-                    client_datetime=client_datetime,
-                    system_prompt_override=system_prompt_override,
-                    summary=conv.summary,
-                ),
+                "messages": llm_messages,
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 # llama.cpp: stream prompt-ingestion progress (ignored elsewhere).
@@ -402,6 +487,16 @@ async def run_generation(
                         headers=headers,
                         json=payload,
                     ) as resp:
+                        if (
+                            resp.status_code != 200
+                            and continuation
+                            and continuation["mode"] == "prefill"
+                        ):
+                            body = await resp.aread()
+                            raise _PrefillRejected(
+                                f"{resp.status_code}: "
+                                + body.decode(errors="replace")[:200]
+                            )
                         if resp.status_code != 200:
                             body = await resp.aread()
                             # Truncate the upstream error body to avoid leaking
@@ -413,8 +508,9 @@ async def run_generation(
                                 "conversation_id": conversation_id,
                                 "detail": f"LLM error {resp.status_code}: {excerpt}",
                             })
-                            await db.delete(assistant_msg)
-                            await db.commit()
+                            if not continue_message_id:
+                                await db.delete(assistant_msg)
+                                await db.commit()
                             assistant_msg = None
                             return
 
@@ -443,6 +539,8 @@ async def run_generation(
                                 choices = chunk.get("choices", [])
                                 if not choices:
                                     continue
+                                if fr := choices[0].get("finish_reason"):
+                                    finish_reason = fr
                                 delta = choices[0].get("delta", {})
 
                                 # Accumulate tool call deltas (OpenAI streaming format)
@@ -505,6 +603,13 @@ async def run_generation(
                                     })
                             except Exception:
                                 pass  # malformed SSE chunk — skip
+            except _PrefillRejected as exc:
+                logger.info(
+                    "conversation %s: prefill refused (%s) — continuing "
+                    "with an instruction instead", conversation_id, exc,
+                )
+                continuation["mode"] = "instruction"
+                continue
             except httpx.HTTPError as exc:
                 if tools and not content_buf and not tools_retry_used:
                     logger.warning(
@@ -521,6 +626,7 @@ async def run_generation(
 
             if aborted_for_retry:
                 continue
+            continuation = None  # the continued text is now in content_buf
 
             # Close any still-open think block
             if in_thinking and not thinking_closed:
@@ -679,11 +785,13 @@ async def run_generation(
                     "conversation_id": conversation_id,
                     "message_id": assistant_msg.id,
                 })
+                hub.set_streaming_message(conversation_id, assistant_msg.id)
                 continue  # next iteration of the tool-call loop
 
             # ── No tool calls — final response ────────────────────────────────
             final_content = "".join(content_buf)
             assistant_msg.content = final_content
+            assistant_msg.truncated = finish_reason == "length"
             conv.updated_at = datetime.now(timezone.utc)
             if usage_data and (pt := usage_data.get("prompt_tokens")):
                 conv.last_prompt_tokens = pt
@@ -698,6 +806,7 @@ async def run_generation(
                     "content": final_content,
                     "images": [],
                     "created_at": assistant_msg.created_at.isoformat(),
+                    "truncated": assistant_msg.truncated,
                 },
             }
             if usage_data:

@@ -27,6 +27,8 @@ class ConnectionManager:
         self._conv_user: dict[str, str] = {}
         # conversation_id -> running context-compaction task
         self._compactions: dict[str, asyncio.Task] = {}
+        # conversation_id -> id of the message currently being streamed
+        self._stream_msg: dict[str, str] = {}
 
     # ── Connection lifecycle ──────────────────────────────────────────────────
 
@@ -42,7 +44,9 @@ class ConnectionManager:
                     await ws.send_json({
                         "type": "generation_start",
                         "conversation_id": conv_id,
-                        "message_id": "",   # client infers placeholder from messages
+                        # Lets the client find the bubble (needed when an
+                        # existing reply is being continued).
+                        "message_id": self._stream_msg.get(conv_id, ""),
                     })
                 except Exception:
                     pass
@@ -74,6 +78,10 @@ class ConnectionManager:
     def unregister_task(self, conversation_id: str) -> None:
         self._tasks.pop(conversation_id, None)
         self._conv_user.pop(conversation_id, None)
+        self._stream_msg.pop(conversation_id, None)
+
+    def set_streaming_message(self, conversation_id: str, message_id: str) -> None:
+        self._stream_msg[conversation_id] = message_id
 
     def cancel_task(self, conversation_id: str) -> None:
         task = self._tasks.pop(conversation_id, None)

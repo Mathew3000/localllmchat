@@ -62,6 +62,10 @@ class Message {
   /// Transient UI state — never serialised.
   PromptProgress? promptProgress;
 
+  /// True when this reply stopped at the max-tokens limit and can be
+  /// continued (LoomChat server only).
+  bool truncated;
+
   // ── Tool-call fields (role == assistant, LLM chose to call tools) ─────────
   final List<ToolCall>? toolCalls;
 
@@ -81,6 +85,7 @@ class Message {
     required this.role,
     this.content = '',
     this.isStreaming = false,
+    this.truncated = false,
     this.toolCalls,
     this.toolCallId,
     this.toolName,

@@ -137,6 +137,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, int> _promptTokens = {};
   /// Conversations the server is currently compacting (summarising).
   final Set<String> _compacting = {};
+  /// Id of the message the server is streaming into (from generation_start);
+  /// lets a reconnect find the bubble of a reply that is being continued.
+  String? _streamingBackendMsgId;
+  /// The reply being continued; if that fails or is stopped, its Continue
+  /// button comes back (the server keeps it marked as cut off).
+  Message? _continuingMsg;
   final Map<String, int> _completionTokens = {};
 
   // ── Getters ───────────────────────────────────────────────────────────────
@@ -165,6 +171,79 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_activeConversation == null) return null;
     return _promptTokens[_activeConversation!.id]
         ?? _activeConversation!.lastPromptTokens;
+  }
+
+  /// Tool schemas the client relays itself in backend mode: localOnly MCP
+  /// servers (scoped to the active personality) plus the built-in file MCP.
+  List<Map<String, dynamic>> _localOnlyRelayTools() {
+    final List<Map<String, dynamic>> tools = [];
+    if (!_mcpActive) return tools;
+    final activeIds = _effectivePersonality()?.activeMcpServerIds;
+    for (final server in _settings.mcpServers) {
+      if (!server.enabled || !server.localOnly) continue;
+      // Skip servers not in the active personality's set.
+      if (activeIds != null && !activeIds.contains(server.id)) continue;
+      for (final tool in (_mcpToolsByServer[server.id] ?? [])) {
+        tools.add(tool.toOpenAiTool());
+      }
+    }
+    // Built-in file MCP is always included (not personality-scoped).
+    for (final tool in (_mcpToolsByServer[_kFileMcpId] ?? [])) {
+      tools.add(tool.toOpenAiTool());
+    }
+    return tools;
+  }
+
+  /// Whether [message] is a reply cut off at the max-tokens limit that can be
+  /// continued: the last message of the active chat, on the LoomChat server.
+  bool canContinue(Message message) {
+    final conv = _activeConversation;
+    if (conv == null || _isStreaming) return false;
+    if (!_settings.useBackend || _backend == null) return false;
+    return message.truncated &&
+        message.role == Role.assistant &&
+        conv.messages.isNotEmpty &&
+        identical(conv.messages.last, message);
+  }
+
+  /// Lets the AI carry on writing [message] where it stopped. The same
+  /// bubble shows the loading animation again, then the new text types on.
+  Future<void> continueMessage(Message message) async {
+    final conv = _activeConversation;
+    if (conv == null || !canContinue(message)) return;
+    message
+      ..truncated = false
+      ..promptProgress = null
+      ..isStreaming = true;
+    _streamingBackendMsg = message;
+    _streamingBackendMsgId = message.id;
+    _continuingMsg = message;
+    _streamingBackendConvId = conv.id;
+    _isStreaming = true;
+    _error = null;
+    notifyListeners();
+    await StreamingKeepAlive.start();
+    try {
+      final personality = _effectivePersonality();
+      await _backend!.continueMessage(
+        conv.id,
+        message.id,
+        tools: _localOnlyRelayTools(),
+        systemPrompt: _effectiveSystemPrompt(),
+        activeMcpServerIds: personality?.activeMcpServerIds.toList(),
+      );
+    } catch (e) {
+      _continuingMsg = null;
+      message
+        ..isStreaming = false
+        ..truncated = true;
+      _streamingBackendMsg = null;
+      _streamingBackendConvId = null;
+      _error = e.toString();
+      _isStreaming = false;
+      StreamingKeepAlive.stop();
+      notifyListeners();
+    }
   }
 
   /// True while the server summarises the active conversation.
@@ -1981,22 +2060,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     //  • the built-in file MCP when a folder is selected
     // The actual tool execution is relayed via WebSocket BEToolCall →
     // _executeRelayedToolCall.
-    final List<Map<String, dynamic>> localOnlyTools = [];
-    if (_mcpActive) {
-      final activeIds = _effectivePersonality()?.activeMcpServerIds;
-      for (final server in _settings.mcpServers) {
-        if (!server.enabled || !server.localOnly) continue;
-        // Skip servers not in the active personality's set.
-        if (activeIds != null && !activeIds.contains(server.id)) continue;
-        for (final tool in (_mcpToolsByServer[server.id] ?? [])) {
-          localOnlyTools.add(tool.toOpenAiTool());
-        }
-      }
-      // Built-in file MCP is always included (not personality-scoped).
-      for (final tool in (_mcpToolsByServer[_kFileMcpId] ?? [])) {
-        localOnlyTools.add(tool.toOpenAiTool());
-      }
-    }
+    final localOnlyTools = _localOnlyRelayTools();
 
     try {
       final personality = _effectivePersonality();
@@ -2063,6 +2127,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       case BEMessageComplete(
           conversationId: final cid,
+          message: final completed,
           promptTokens: final pt,
           completionTokens: final ct,
         ):
@@ -2089,6 +2154,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
             ));
           }
           _streamingBackendMsg?.isStreaming = false;
+          _streamingBackendMsg?.truncated = completed['truncated'] == true;
+          _continuingMsg = null;
           _streamingBackendMsg = null;
           if (pt != null) {
             _promptTokens[cid] = pt;
@@ -2130,6 +2197,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
           _streamingBackendMsg = null;
           _streamingBackendConvId = null;
+          _continuingMsg?.truncated = true;
+          _continuingMsg = null;
           _error = detail;
           _isStreaming = false;
           StreamingKeepAlive.stop();
@@ -2171,12 +2240,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           _streamingBackendMsg?.isStreaming = false;
           _streamingBackendMsg = null;
           _streamingBackendConvId = null;
+          _continuingMsg?.truncated = true;
+          _continuingMsg = null;
           _isStreaming = false;
           StreamingKeepAlive.stop();
           notifyListeners();
         }
 
-      case BEGenerationStart(conversationId: final cid):
+      case BEGenerationStart(conversationId: final cid, messageId: final mid):
+        if (mid.isNotEmpty) _streamingBackendMsgId = mid;
         if (cid == _streamingBackendConvId && _streamingBackendMsg == null) {
           // Continuation after a tool call: the previous _streamingBackendMsg
           // was finalized by BEToolCall; create a new placeholder.
@@ -2294,6 +2366,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     final msgs = conv.messages;
     Message placeholder;
     if (msgs.isNotEmpty &&
+        msgs.last.role == Role.assistant &&
+        msgs.last.id == _streamingBackendMsgId &&
+        !msgs.last.isStreaming) {
+      // A reply that is being continued: keep typing into the same bubble.
+      placeholder = msgs.last;
+      placeholder.isStreaming = true;
+    } else if (msgs.isNotEmpty &&
         msgs.last.role == Role.assistant &&
         msgs.last.content.isEmpty &&
         !msgs.last.isStreaming) {
@@ -2613,6 +2692,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _serverToolMsgs.clear();
     _streamingBackendMsg = null;
     _streamingBackendConvId = null;
+    // A stopped continuation stays cut off — offer Continue again.
+    _continuingMsg?.truncated = true;
+    _continuingMsg = null;
     _isStreaming = false;
     StreamingKeepAlive.stop();
     notifyListeners();

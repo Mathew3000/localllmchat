@@ -609,6 +609,27 @@ class BackendService {
     });
   }
 
+  /// Continues the reply [messageId] that stopped at the max-tokens limit.
+  /// The server streams the new text into the same message.
+  Future<void> continueMessage(
+    String conversationId,
+    String messageId, {
+    List<Map<String, dynamic>> tools = const [],
+    String? systemPrompt,
+    List<String>? activeMcpServerIds,
+  }) async {
+    await ensureConnected();
+    _send({
+      'type': 'continue_message',
+      'conversation_id': conversationId,
+      'message_id': messageId,
+      if (tools.isNotEmpty) 'tools': tools,
+      if (systemPrompt != null) 'system_prompt': systemPrompt,
+      if (activeMcpServerIds != null)
+        'active_mcp_server_ids': activeMcpServerIds,
+    });
+  }
+
   void cancelGeneration(String conversationId) {
     _send({'type': 'cancel', 'conversation_id': conversationId});
   }
@@ -976,6 +997,7 @@ class BackendService {
       content: j['content'] as String? ?? '',
       toolCallId: j['tool_call_id'] as String?,
       toolCalls: (toolCalls != null && toolCalls.isNotEmpty) ? toolCalls : null,
+      truncated: j['truncated'] as bool? ?? false,
       images:
           (j['images'] as List<dynamic>?)?.map((e) => e as String).toList() ??
               const [],

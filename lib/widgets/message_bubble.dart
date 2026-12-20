@@ -158,6 +158,9 @@ class MessageBubble extends StatelessWidget {
   final void Function(bool withResponse)? onDelete;
   /// Called to regenerate the response from this message onwards.
   final VoidCallback? onRegenerate;
+  /// Shown when the reply was cut off at the length limit: lets the AI
+  /// continue writing where it stopped.
+  final VoidCallback? onContinue;
 
   const MessageBubble({
     super.key,
@@ -167,6 +170,7 @@ class MessageBubble extends StatelessWidget {
     this.highlightColor,
     this.onDelete,
     this.onRegenerate,
+    this.onContinue,
   });
 
   @override
@@ -242,6 +246,12 @@ class MessageBubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _CopyButton(onTap: () => _copyToClipboard(context)),
+                if (!isUser && onContinue != null && !message.isStreaming)
+                  _FooterButton(
+                    icon: Icons.fast_forward_rounded,
+                    tooltip: 'Continue writing (the reply was cut off)',
+                    onTap: onContinue!,
+                  ),
                 if (!isUser && onRegenerate != null && !message.isStreaming)
                   _FooterButton(
                     icon: Icons.refresh_rounded,
@@ -456,6 +466,18 @@ class MessageBubble extends StatelessWidget {
           dense: true,
         ),
       ),
+      if (!isUser && onContinue != null && !message.isStreaming) ...[
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: _MenuAction.continueReply,
+          child: ListTile(
+            leading: Icon(Icons.fast_forward_rounded),
+            title: Text('Continue writing'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+        ),
+      ],
       if (onRegenerate != null) ...[
         const PopupMenuDivider(),
         PopupMenuItem(
@@ -495,6 +517,8 @@ class MessageBubble extends StatelessWidget {
         _copyToClipboard(context);
       case _MenuAction.regenerate:
         onRegenerate?.call();
+      case _MenuAction.continueReply:
+        onContinue?.call();
       case _MenuAction.delete:
         _confirmDelete(context, isUser);
       case null:
@@ -503,7 +527,7 @@ class MessageBubble extends StatelessWidget {
   }
 }
 
-enum _MenuAction { copy, regenerate, delete }
+enum _MenuAction { copy, regenerate, continueReply, delete }
 
 // ── Assistant content (segments) ─────────────────────────────────────────────
 
@@ -577,10 +601,16 @@ class _AssistantContent extends StatelessWidget {
           ),
         ],
 
-        // Typing dots — only when streaming *outside* a think block
+        // Typing dots — only when streaming *outside* a think block. While a
+        // continued reply waits for its prompt, show the progress instead.
         if (message.isStreaming && !activelyThinking) ...[
           const SizedBox(height: 4),
-          _TypingIndicator(color: theme.colorScheme.onSurfaceVariant),
+          if (message.promptProgress case final progress?
+              when progress.toProcess >= _PromptProgressView.minTokens &&
+                  progress.fraction < 1.0)
+            _PromptProgressView(progress: progress)
+          else
+            _TypingIndicator(color: theme.colorScheme.onSurfaceVariant),
         ],
       ],
     );
