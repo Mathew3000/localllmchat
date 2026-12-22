@@ -8,6 +8,17 @@ class AppSettings {
   final bool useAwayUrl;
   final String apiKey;
   final String selectedModel;
+
+  /// Which AI endpoint the LoomChat server uses: 'custom' (the address
+  /// above, e.g. llama.cpp) or 'openrouter'. The OpenRouter fields below are
+  /// kept separately so switching back and forth loses nothing.
+  final String llmProvider;
+  final String openRouterApiKey;
+  /// OpenRouter model id, e.g. "qwen/qwen3-235b-a22b".
+  final String openRouterModel;
+  /// Comma-separated OpenRouter provider slugs, e.g. "deepinfra, together".
+  /// Empty = OpenRouter picks.
+  final String openRouterProvider;
   final String systemPrompt;
   final double temperature;
   final int maxTokens;
@@ -26,6 +37,9 @@ class AppSettings {
   final int requestTimeoutSeconds;
   /// All configured MCP servers.
   final List<McpServer> mcpServers;
+
+  /// The LoomChat server talks to OpenRouter (only offered in server mode).
+  bool get usesOpenRouter => llmProvider == 'openrouter' && useBackend;
 
   // ── Personalities ──────────────────────────────────────────────────────────
   /// All defined personalities. Always contains at least one entry after
@@ -124,6 +138,10 @@ class AppSettings {
     this.useAwayUrl = false,
     this.apiKey = '',
     this.selectedModel = '',
+    this.llmProvider = 'custom',
+    this.openRouterApiKey = '',
+    this.openRouterModel = '',
+    this.openRouterProvider = '',
     this.systemPrompt =
         'You are a helpful, harmless, and honest AI assistant.',
     this.temperature = 0.7,
@@ -175,6 +193,10 @@ class AppSettings {
     String? baseUrlAway,
     bool? useAwayUrl,
     String? apiKey,
+    String? llmProvider,
+    String? openRouterApiKey,
+    String? openRouterModel,
+    String? openRouterProvider,
     String? selectedModel,
     String? systemPrompt,
     double? temperature,
@@ -215,6 +237,10 @@ class AppSettings {
         baseUrlAway: baseUrlAway ?? this.baseUrlAway,
         useAwayUrl: useAwayUrl ?? this.useAwayUrl,
         apiKey: apiKey ?? this.apiKey,
+        llmProvider: llmProvider ?? this.llmProvider,
+        openRouterApiKey: openRouterApiKey ?? this.openRouterApiKey,
+        openRouterModel: openRouterModel ?? this.openRouterModel,
+        openRouterProvider: openRouterProvider ?? this.openRouterProvider,
         selectedModel: selectedModel ?? this.selectedModel,
         systemPrompt: systemPrompt ?? this.systemPrompt,
         temperature: temperature ?? this.temperature,
@@ -267,6 +293,10 @@ class AppSettings {
         'baseUrlAway': baseUrlAway,
         'useAwayUrl': useAwayUrl,
         'apiKey': apiKey,
+        'llmProvider': llmProvider,
+        'openRouterApiKey': openRouterApiKey,
+        'openRouterModel': openRouterModel,
+        'openRouterProvider': openRouterProvider,
         'selectedModel': selectedModel,
         'systemPrompt': systemPrompt,
         'temperature': temperature,
@@ -352,6 +382,10 @@ class AppSettings {
       baseUrlAway: json['baseUrlAway'] as String? ?? '',
       useAwayUrl: json['useAwayUrl'] as bool? ?? false,
       apiKey: json['apiKey'] as String? ?? '',
+      llmProvider: json['llmProvider'] as String? ?? 'custom',
+      openRouterApiKey: json['openRouterApiKey'] as String? ?? '',
+      openRouterModel: json['openRouterModel'] as String? ?? '',
+      openRouterProvider: json['openRouterProvider'] as String? ?? '',
       selectedModel: json['selectedModel'] as String? ?? '',
       systemPrompt: json['systemPrompt'] as String? ??
           'You are a helpful, harmless, and honest AI assistant.',

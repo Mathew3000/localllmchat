@@ -254,18 +254,9 @@ async def request_title(
     settings: dict, first_message: str, timeout: float = 15.0
 ) -> str:
     """Ask the LLM for a short title. Raises on any failure."""
-    # Mirror llm.py's resolution order so the same LLM is always used.
-    base_url = (
-        settings.get("baseUrlHome")
-        or settings.get("baseUrl")
-        or "http://localhost:5000/v1"
-    ).rstrip("/")
-    model = settings.get("selectedModel") or ""
-    api_key = settings.get("apiKey") or ""
-
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    # Same endpoint as the chat itself.
+    from services.llm import llm_endpoint, post_without_thinking
+    base_url, model, headers = llm_endpoint(settings)
 
     prompt = (
         "Generate a short conversation title (max 6 words) for a chat that "
@@ -273,10 +264,9 @@ async def request_title(
     )
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
-        resp = await client.post(
-            f"{base_url}/chat/completions",
-            headers=headers,
-            json={
+        resp = await post_without_thinking(
+            client, settings, f"{base_url}/chat/completions", headers,
+            {
                 "model": model,
                 "messages": [
                     # Strong system instruction to suppress thinking/reasoning.
@@ -296,8 +286,6 @@ async def request_title(
                 # tokens on their <think>/reasoning_content trace before
                 # emitting the actual TITLE line.
                 "max_tokens": 1024,
-                "enable_thinking": False,
-                "chat_template_kwargs": {"enable_thinking": False},
             },
         )
 
@@ -306,7 +294,10 @@ async def request_title(
 
     try:
         msg = resp.json()["choices"][0]["message"]
-        raw: str = msg.get("content") or msg.get("reasoning_content") or ""
+        raw: str = (
+            msg.get("content") or msg.get("reasoning_content")
+            or msg.get("reasoning") or ""
+        )
     except (KeyError, IndexError, ValueError):
         raise HTTPException(status_code=502, detail="Unexpected LLM response")
 
@@ -363,7 +354,8 @@ async def generate_title(
         return {"title": title}
 
     us = await db.get(UserSettings, user.id)
-    settings: dict = dict(us.data) if us else {}
+    from routers.settings import _decrypt_settings
+    settings: dict = _decrypt_settings(dict(us.data) if us else {})
     title = await request_title(settings, req.first_message)
 
     conv.title = title

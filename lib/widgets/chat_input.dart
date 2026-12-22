@@ -553,8 +553,8 @@ class _ThinkingEffortButton extends StatelessWidget {
   static const _options = <(String, String, String)>[
     ('default', 'Default', 'Whatever the model normally does'),
     ('off', 'Off', 'Answer right away, no thinking'),
-    ('low', 'Low', 'Think briefly (about 1,000 tokens)'),
-    ('medium', 'Medium', 'Think a while (about 4,000 tokens)'),
+    ('low', 'Low', 'Think briefly'),
+    ('medium', 'Medium', 'Think a while'),
     ('high', 'High', 'Think as long as needed'),
   ];
 

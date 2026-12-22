@@ -32,6 +32,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _baseUrlAwayController;
   late TextEditingController _apiKeyController;
   late TextEditingController _modelController;
+  late TextEditingController _orKeyController;
+  late TextEditingController _orModelController;
+  late TextEditingController _orProviderController;
+  late String _llmProvider;
+  bool _orKeyVisible = false;
   late double _temperature;
   late int _maxTokens;
   late int _contextWindowTokens;
@@ -59,6 +64,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _baseUrlAwayController = TextEditingController();
     _apiKeyController = TextEditingController();
     _modelController = TextEditingController();
+    _orKeyController = TextEditingController();
+    _orModelController = TextEditingController();
+    _orProviderController = TextEditingController();
+    _llmProvider = 'custom';
     _temperature = 0.7;
     _maxTokens = 2048;
     _contextWindowTokens = 32768;
@@ -71,9 +80,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // about the "Fetch" button.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final s = _provider.settings;
-      final canFetch = s.useBackend
-          ? _provider.backendConnected
-          : s.baseUrlHome.isNotEmpty;
+      final canFetch = s.usesOpenRouter
+          ? false
+          : s.useBackend
+              ? _provider.backendConnected
+              : s.baseUrlHome.isNotEmpty;
       if (mounted &&
           canFetch &&
           _provider.availableModels.isEmpty &&
@@ -93,6 +104,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _setText(_baseUrlAwayController, s.baseUrlAway);
     _setText(_apiKeyController, s.apiKey);
     _setText(_modelController, s.selectedModel);
+    _setText(_orKeyController, s.openRouterApiKey);
+    _setText(_orModelController, s.openRouterModel);
+    _setText(_orProviderController, s.openRouterProvider);
+    _llmProvider = s.llmProvider == 'openrouter' ? 'openrouter' : 'custom';
     _temperature = s.temperature;
     _maxTokens = s.maxTokens;
     _contextWindowTokens = s.contextWindowTokens;
@@ -132,6 +147,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       baseUrlAway: _baseUrlAwayController.text.trim(),
       apiKey: _apiKeyController.text.trim(),
       selectedModel: _selectedModel ?? '',
+      llmProvider: _llmProvider,
+      openRouterApiKey: _orKeyController.text.trim(),
+      openRouterModel: _orModelController.text.trim(),
+      openRouterProvider: _orProviderController.text.trim(),
       temperature: _temperature,
       maxTokens: _maxTokens,
       backgroundColor: _globalBgColor,
@@ -155,6 +174,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _baseUrlAwayController.dispose();
     _apiKeyController.dispose();
     _modelController.dispose();
+    _orKeyController.dispose();
+    _orModelController.dispose();
+    _orProviderController.dispose();
     super.dispose();
   }
 
@@ -321,7 +343,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// OpenRouter: model and provider are typed in (the full list has
+  /// hundreds of entries).
+  Widget _buildOpenRouterModel() {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(Icons.memory_rounded, color: cs.onSurfaceVariant),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('AI model (OpenRouter)', style: theme.textTheme.bodyLarge),
+                TextField(
+                  controller: _orModelController,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: 'e.g. qwen/qwen3-235b-a22b',
+                    helperText: 'The model id as shown on openrouter.ai',
+                  ),
+                  onChanged: (_) => _changed(() {}),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _orProviderController,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    labelText: 'Provider (optional)',
+                    hintText: 'e.g. deepinfra or deepinfra, together',
+                    helperText: 'Only these providers are used, in this order. '
+                        'Leave empty to let OpenRouter choose.',
+                    helperMaxLines: 2,
+                  ),
+                  onChanged: (_) => _changed(() {}),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildModelPicker(AppProvider provider) {
+    if (_llmProvider == 'openrouter' && provider.settings.useBackend) {
+      return _buildOpenRouterModel();
+    }
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final models = provider.availableModels;
@@ -405,6 +480,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildDirectConnection(AppSettings s) {
     final theme = Theme.of(context);
+    final openRouter = s.useBackend && _llmProvider == 'openrouter';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -415,6 +491,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: theme.textTheme.titleSmall,
           ),
         ),
+        // OpenRouter is handled by the LoomChat server, so only offered there.
+        if (s.useBackend)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: 'custom',
+                  icon: Icon(Icons.dns_outlined),
+                  label: Text('Own server'),
+                ),
+                ButtonSegment(
+                  value: 'openrouter',
+                  icon: Icon(Icons.cloud_outlined),
+                  label: Text('OpenRouter'),
+                ),
+              ],
+              selected: {_llmProvider},
+              onSelectionChanged: (v) =>
+                  _changed(() => _llmProvider = v.first),
+            ),
+          ),
+        if (openRouter)
+          _LabeledField(
+            label: 'OpenRouter API key',
+            child: TextField(
+              controller: _orKeyController,
+              obscureText: !_orKeyVisible,
+              decoration: InputDecoration(
+                hintText: 'sk-or-…',
+                helperText: 'Create one at openrouter.ai under Keys. '
+                    'Choose the model under "AI model".',
+                helperMaxLines: 2,
+                suffixIcon: IconButton(
+                  tooltip: _orKeyVisible ? 'Hide' : 'Show',
+                  icon: Icon(_orKeyVisible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined),
+                  onPressed: () =>
+                      setState(() => _orKeyVisible = !_orKeyVisible),
+                ),
+              ),
+              onChanged: (_) => _changed(() {}),
+            ),
+          ),
+        if (!openRouter) ...[
         _LabeledField(
           label: 'AI server address',
           child: TextField(
@@ -459,6 +581,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (_) => _changed(() {}),
           ),
         ),
+        ],
         const SizedBox(height: 8),
       ],
     );

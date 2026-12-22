@@ -9,7 +9,7 @@ from schemas import SettingsOut, SettingsUpdate
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 # Settings fields that contain secrets and must be encrypted at rest.
-_ENCRYPTED_FIELDS = {"apiKey"}
+_ENCRYPTED_FIELDS = {"apiKey", "openRouterApiKey"}
 _ENC_FLAG = "_encryptedFields"
 
 

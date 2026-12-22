@@ -14,17 +14,13 @@ async def list_models(
     user: User = Depends(get_current_user),
 ):
     """Proxy the /models request to the configured LLM backend."""
+    from routers.settings import _decrypt_settings
+    from services.llm import llm_endpoint
+
     us = await db.get(UserSettings, user.id)
-    s = us.data if us else {}
-
-    base_url = (
-        s.get("baseUrlHome") or s.get("baseUrl") or "http://localhost:5000/v1"
-    ).rstrip("/")
-    api_key = s.get("apiKey", "")
-
-    headers: dict[str, str] = {}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    base_url, _model, headers = llm_endpoint(
+        _decrypt_settings(dict(us.data) if us else {})
+    )
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:

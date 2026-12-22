@@ -309,7 +309,9 @@ async def compact_conversation(
     force: bool = False,
 ) -> bool:
     """Summarise the older part of a conversation. Returns True on success."""
-    from services.llm import _build_messages, llm_endpoint
+    from services.llm import (
+        _build_messages, is_openrouter, llm_endpoint, post_without_thinking,
+    )
 
     async def _send(data: dict) -> None:
         try:
@@ -396,16 +398,15 @@ async def compact_conversation(
         "stream": False,
         "temperature": 0.2,
         "max_tokens": summary_budget * 2,
-        # llama.cpp / Qwen-style templates: answer directly, no reasoning.
-        "chat_template_kwargs": {"enable_thinking": False},
     }
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "none"
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(900.0)) as client:
-        resp = await client.post(
-            f"{base_url}/chat/completions", headers=headers, json=payload
+        # Answer directly, no reasoning.
+        resp = await post_without_thinking(
+            client, settings, f"{base_url}/chat/completions", headers, payload
         )
         if resp.status_code != 200:
             logger.warning(
@@ -453,33 +454,36 @@ async def compact_conversation(
 
     # ── Warm the prompt cache for the new layout ─────────────────────────
     prompt_tokens: int | None = None
-    try:
-        warm: dict = {
-            "model": model,
-            "messages": build(kept, summary, None),
-            "stream": False,
-            "max_tokens": 1,
-            "temperature": 0,
-        }
-        if tools:
-            warm["tools"] = tools
-            warm["tool_choice"] = "auto"
-        # Same thinking settings as the next real request, since some
-        # templates render the effort level into the prompt.
-        from services.llm import effective_thinking_effort, thinking_params
-        warm.update(thinking_params(
-            effective_thinking_effort(conv, settings), top_level_effort=False
-        ))
-        async with httpx.AsyncClient(timeout=httpx.Timeout(900.0)) as client:
-            resp = await client.post(
-                f"{base_url}/chat/completions", headers=headers, json=warm
-            )
-        if resp.status_code == 200:
-            prompt_tokens = (resp.json().get("usage") or {}).get("prompt_tokens")
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        logger.info("conversation %s: cache warm-up failed: %s", conversation_id, e)
+    # OpenRouter has no local prompt cache to fill, and the request would be
+    # billed for the whole prompt.
+    if not is_openrouter(settings):
+        try:
+            warm: dict = {
+                "model": model,
+                "messages": build(kept, summary, None),
+                "stream": False,
+                "max_tokens": 1,
+                "temperature": 0,
+            }
+            if tools:
+                warm["tools"] = tools
+                warm["tool_choice"] = "auto"
+            # Same thinking settings as the next real request, since some
+            # templates render the effort level into the prompt.
+            from services.llm import effective_thinking_effort, thinking_params
+            warm.update(thinking_params(
+                effective_thinking_effort(conv, settings), top_level_effort=False
+            ))
+            async with httpx.AsyncClient(timeout=httpx.Timeout(900.0)) as client:
+                resp = await client.post(
+                    f"{base_url}/chat/completions", headers=headers, json=warm
+                )
+            if resp.status_code == 200:
+                prompt_tokens = (resp.json().get("usage") or {}).get("prompt_tokens")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.info("conversation %s: cache warm-up failed: %s", conversation_id, e)
 
     if prompt_tokens:
         conv.last_prompt_tokens = prompt_tokens

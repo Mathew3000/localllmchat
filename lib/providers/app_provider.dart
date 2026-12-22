@@ -1735,6 +1735,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> fetchModels() async {
+    // OpenRouter models are typed in; its list would also replace the
+    // model chosen for the own server.
+    if (_settings.usesOpenRouter) return;
     _fetchingModels = true;
     _error = null;
     notifyListeners();

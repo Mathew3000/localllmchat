@@ -87,8 +87,25 @@ def _extract_thinking(text: str) -> tuple[str | None, str]:
     return (thinking or None), main
 
 
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+
+def is_openrouter(settings: dict) -> bool:
+    return settings.get("llmProvider") == "openrouter"
+
+
 def llm_endpoint(settings: dict) -> tuple[str, str, dict[str, str]]:
     """(base_url, model, headers) for the user's configured LLM server."""
+    if is_openrouter(settings):
+        headers = {
+            "Content-Type": "application/json",
+            # App attribution on openrouter.ai (optional).
+            "HTTP-Referer": "https://github.com/Mathew3000/localllmchat",
+            "X-OpenRouter-Title": "LoomChat",
+        }
+        if api_key := settings.get("openRouterApiKey", ""):
+            headers["Authorization"] = f"Bearer {api_key}"
+        return OPENROUTER_URL, settings.get("openRouterModel", ""), headers
     # The app syncs the LLM endpoint as "baseUrlHome" (Away URL is irrelevant
     # for the backend — it lives on the same network as the LLM server).
     # Fall back to legacy "baseUrl" key for older settings payloads.
@@ -133,6 +150,67 @@ def effective_thinking_effort(conv, settings: dict) -> str:
     if effort not in THINKING_EFFORTS:
         effort = str(settings.get("thinkingEffort") or "default").lower()
     return effort if effort in THINKING_EFFORTS else "default"
+
+
+def openrouter_provider(settings: dict) -> dict:
+    """OpenRouter `provider` field from the comma-separated provider setting:
+    only those providers, tried in the given order. Empty = OpenRouter picks."""
+    raw = str(settings.get("openRouterProvider") or "")
+    slugs = [p.strip() for p in raw.split(",") if p.strip()]
+    if not slugs:
+        return {}
+    return {"provider": {"order": slugs, "allow_fallbacks": False}}
+
+
+def endpoint_params(
+    settings: dict, effort: str, *, fallback: bool = False
+) -> dict:
+    """Endpoint-specific request fields for a chat request.
+
+    OpenRouter: provider routing plus its `reasoning` object. Local/custom
+    (llama.cpp): prompt progress, usage in the stream and the llama.cpp
+    thinking fields. With fallback=True the thinking field the server
+    refused last time is left out.
+    """
+    if is_openrouter(settings):
+        params = openrouter_provider(settings)
+        if effort != "default" and not fallback:
+            params["reasoning"] = {"effort": "none" if effort == "off" else effort}
+        return params
+    params = {
+        "stream_options": {"include_usage": True},
+        # llama.cpp: stream prompt-ingestion progress (ignored elsewhere).
+        "return_progress": True,
+    }
+    params.update(thinking_params(effort, top_level_effort=not fallback))
+    return params
+
+
+def no_thinking_params(settings: dict) -> dict:
+    """Fields asking for a direct answer without reasoning (titles,
+    summaries). Callers retry without "reasoning" if OpenRouter refuses it
+    (models where reasoning is mandatory)."""
+    if is_openrouter(settings):
+        return {**openrouter_provider(settings), "reasoning": {"effort": "none"}}
+    return {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+
+async def post_without_thinking(
+    client: httpx.AsyncClient, settings: dict, url: str,
+    headers: dict, payload: dict,
+) -> httpx.Response:
+    """POST a non-streaming request that should skip reasoning. If the
+    server refuses that (OpenRouter models that always reason), retry once
+    with the model's default."""
+    body = {**payload, **no_thinking_params(settings)}
+    resp = await client.post(url, headers=headers, json=body)
+    if resp.status_code == 400 and "reasoning" in body:
+        body.pop("reasoning")
+        resp = await client.post(url, headers=headers, json=body)
+    return resp
 
 
 def thinking_params(effort: str, *, top_level_effort: bool = True) -> dict:
@@ -362,6 +440,7 @@ async def run_generation(
         temperature = float(settings.get("temperature", 0.7))
         thinking_effort = effective_thinking_effort(conv, settings)
         effort_fallback = False
+        openrouter = is_openrouter(settings)
         max_tokens = int(settings.get("maxTokens", 4096))
 
         # ── Backend-side MCP ──────────────────────────────────────────────────
@@ -478,6 +557,7 @@ async def run_generation(
             thinking_closed = False
             usage_data: dict | None = None
             finish_reason: str | None = None
+            stream_error: str | None = None
 
             # Load current history, excluding the empty placeholder
             result = await db.execute(
@@ -514,17 +594,14 @@ async def run_generation(
                 "model": model,
                 "messages": llm_messages,
                 "stream": True,
-                "stream_options": {"include_usage": True},
-                # llama.cpp: stream prompt-ingestion progress (ignored elsewhere).
-                "return_progress": True,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
-            payload.update(thinking_params(
-                thinking_effort, top_level_effort=not effort_fallback
+            payload.update(endpoint_params(
+                settings, thinking_effort, fallback=effort_fallback
             ))
 
             # ── Stream from LLM ───────────────────────────────────────────────
@@ -552,9 +629,9 @@ async def run_generation(
                                 f"{resp.status_code}: "
                                 + body.decode(errors="replace")[:200]
                             )
-                        if (
-                            resp.status_code == 400
-                            and "reasoning_effort" in payload
+                        if resp.status_code == 400 and (
+                            "reasoning_effort" in payload
+                            or "reasoning" in payload
                         ):
                             body = await resp.aread()
                             raise _EffortRejected(
@@ -585,6 +662,13 @@ async def run_generation(
                                 break
                             try:
                                 chunk = json.loads(data)
+                                # OpenRouter reports a provider failure after
+                                # the stream started as an "error" chunk.
+                                if isinstance(chunk.get("error"), dict):
+                                    stream_error = str(
+                                        chunk["error"].get("message")
+                                        or chunk["error"]
+                                    )
                                 # Capture usage when present (may be in a chunk with empty choices).
                                 if chunk.get("usage"):
                                     usage_data = chunk["usage"]
@@ -623,8 +707,11 @@ async def run_generation(
                                     if fn.get("arguments"):
                                         tool_call_accum[idx]["arguments"] += fn["arguments"]
 
-                                # Thinking tokens (Qwen3 / reasoning models)
+                                # Thinking tokens (Qwen3 / reasoning models;
+                                # OpenRouter calls the field "reasoning")
                                 reasoning = delta.get("reasoning_content")
+                                if openrouter and not reasoning:
+                                    reasoning = delta.get("reasoning")
                                 if reasoning:
                                     if not in_thinking:
                                         tok = "<think>"
@@ -708,6 +795,23 @@ async def run_generation(
                     "conversation_id": conversation_id,
                     "message_id": assistant_msg.id,
                     "content": tok,
+                })
+
+            # The provider failed mid-reply (OpenRouter error chunk): keep
+            # what arrived and say why it stopped.
+            if stream_error:
+                logger.warning(
+                    "conversation %s: provider error mid-stream: %s",
+                    conversation_id, stream_error,
+                )
+                tool_call_accum = {}
+                note = f"\n\n*[The provider stopped: {stream_error[:300]}]*"
+                content_buf.append(note)
+                await _send({
+                    "type": "token",
+                    "conversation_id": conversation_id,
+                    "message_id": assistant_msg.id,
+                    "content": note,
                 })
 
             # ── Handle tool calls ─────────────────────────────────────────────
