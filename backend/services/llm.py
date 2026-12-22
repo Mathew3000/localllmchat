@@ -220,7 +220,8 @@ def thinking_params(effort: str, *, top_level_effort: bool = True) -> dict:
     - chat_template_kwargs.reasoning_effort / top-level reasoning_effort:
       level for templates that support one (gpt-oss etc.). Newer llama.cpp
       answers a level the template doesn't know with a 400, so the caller
-      retries with top_level_effort=False.
+      retries with top_level_effort=False, which drops the level from both
+      places and keeps only enable_thinking and the budget.
     - reasoning_budget_tokens: caps the thinking block; the server closes
       it once the budget is used up. Older servers ignore unknown fields.
     """
@@ -228,10 +229,13 @@ def thinking_params(effort: str, *, top_level_effort: bool = True) -> dict:
         return {}
     on = effort != "off"
     level = effort if on else "none"
-    params: dict = {
-        "chat_template_kwargs": {"enable_thinking": on, "reasoning_effort": level}
-        if on else {"enable_thinking": False},
-    }
+    kwargs: dict = {"enable_thinking": on}
+    # The level goes to the template and the top level only on the first try:
+    # templates that do not know it (e.g. Qwen: low/high/xhigh) raise an
+    # error, so the retry leaves it out and relies on the budget alone.
+    if on and top_level_effort:
+        kwargs["reasoning_effort"] = level
+    params: dict = {"chat_template_kwargs": kwargs}
     if top_level_effort:
         params["reasoning_effort"] = level
     budget = _THINKING_BUDGETS[effort]
