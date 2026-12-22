@@ -74,7 +74,7 @@ class Conversation(Base):
     user_bubble_color: Mapped[int | None] = mapped_column(Integer, nullable=True)
     assistant_bubble_color: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Thinking level for this chat: default/off/low/medium/high. Null means
+    # Thinking level for this chat: default/off/low/medium/high/max. Null means
     # the user's default from the settings.
     thinking_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     # Context compaction: an LLM-written summary that replaces every message up

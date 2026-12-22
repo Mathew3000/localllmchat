@@ -24,8 +24,8 @@ class Conversation {
   /// shows all messages. Null when nothing was compacted.
   String? summary;
   String? summaryUptoId;
-  /// Thinking level for this chat ('default', 'off', 'low', 'medium',
-  /// 'high'). Null = the default from the settings.
+  /// Thinking level for this chat ('default', 'off', 'low', 'medium', 'high',
+  /// 'max'). Null = the default from the settings.
   String? thinkingEffort;
   /// Transient: true when the backend reports that a generation is actively
   /// in progress for this conversation.  Never stored locally.

@@ -175,7 +175,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // ── Thinking effort ───────────────────────────────────────────────────────
 
-  static const thinkingEfforts = ['default', 'off', 'low', 'medium', 'high'];
+  static const thinkingEfforts = [
+    'default', 'off', 'low', 'medium', 'high', 'max',
+  ];
 
   String _thinkingEffortFor(Conversation conv) {
     final e = conv.thinkingEffort ?? _settings.thinkingEffort;

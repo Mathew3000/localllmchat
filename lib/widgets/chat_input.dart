@@ -59,7 +59,8 @@ class ChatInput extends StatefulWidget {
   /// Called when the user taps the ✕ on the folder chip to clear the selection.
   final VoidCallback? onClearFolder;
 
-  /// Thinking level of the chat ('default', 'off', 'low', 'medium', 'high').
+  /// Thinking level of the chat ('default', 'off', 'low', 'medium', 'high',
+  /// 'max').
   /// The selector is hidden when this or [onThinkingEffort] is null.
   final String? thinkingEffort;
   final ValueChanged<String>? onThinkingEffort;
@@ -556,6 +557,7 @@ class _ThinkingEffortButton extends StatelessWidget {
     ('low', 'Low', 'Think briefly'),
     ('medium', 'Medium', 'Think a while'),
     ('high', 'High', 'Think as long as needed'),
+    ('max', 'Max', 'Think as long as possible (only some models)'),
   ];
 
   static String _label(String e) =>

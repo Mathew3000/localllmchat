@@ -135,12 +135,17 @@ class _EffortRejected(Exception):
     """The LLM server refused the top-level reasoning_effort; retry without."""
 
 
-THINKING_EFFORTS = ("default", "off", "low", "medium", "high")
+THINKING_EFFORTS = ("default", "off", "low", "medium", "high", "max")
 
 # Token budget for the thinking block per level (llama.cpp
 # reasoning_budget_tokens; -1 = unlimited). Works with any thinking model,
 # while reasoning_effort only matters to templates that know effort levels.
-_THINKING_BUDGETS = {"off": 0, "low": 1024, "medium": 4096, "high": -1}
+_THINKING_BUDGETS = {
+    "off": 0, "low": 1024, "medium": 4096, "high": -1, "max": -1,
+}
+# Level names sent to the server; "max" is called xhigh there. Templates
+# without it refuse it, and the retry then runs like "high".
+_EFFORT_LEVELS = {"off": "none", "max": "xhigh"}
 _BUDGET_MESSAGE = "\n\nI'm out of thinking time, so I'll answer now.\n"
 
 
@@ -175,7 +180,7 @@ def endpoint_params(
     if is_openrouter(settings):
         params = openrouter_provider(settings)
         if effort != "default" and not fallback:
-            params["reasoning"] = {"effort": "none" if effort == "off" else effort}
+            params["reasoning"] = {"effort": _EFFORT_LEVELS.get(effort, effort)}
         return params
     params = {
         "stream_options": {"include_usage": True},
@@ -228,7 +233,7 @@ def thinking_params(effort: str, *, top_level_effort: bool = True) -> dict:
     if effort not in _THINKING_BUDGETS:
         return {}
     on = effort != "off"
-    level = effort if on else "none"
+    level = _EFFORT_LEVELS.get(effort, effort)
     kwargs: dict = {"enable_thinking": on}
     # The level goes to the template and the top level only on the first try:
     # templates that do not know it (e.g. Qwen: low/high/xhigh) raise an

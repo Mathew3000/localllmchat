@@ -84,7 +84,8 @@ class AppSettings {
   final bool preserveThinking;
 
   /// Default thinking level for chats that haven't picked one:
-  /// 'default' (leave it to the server), 'off', 'low', 'medium' or 'high'.
+  /// 'default' (leave it to the server), 'off', 'low', 'medium', 'high' or
+  /// 'max'.
   final String thinkingEffort;
 
   /// The model's context window size in tokens, used to render the

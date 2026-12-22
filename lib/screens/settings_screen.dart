@@ -666,6 +666,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               DropdownMenuItem(value: 'low', child: Text('Low')),
               DropdownMenuItem(value: 'medium', child: Text('Medium')),
               DropdownMenuItem(value: 'high', child: Text('High')),
+              DropdownMenuItem(value: 'max', child: Text('Max')),
             ],
             onChanged: (v) {
               if (v != null) {
