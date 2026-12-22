@@ -69,6 +69,10 @@ class AppSettings {
   /// continuity of thought improves multi-turn quality.
   final bool preserveThinking;
 
+  /// Default thinking level for chats that haven't picked one:
+  /// 'default' (leave it to the server), 'off', 'low', 'medium' or 'high'.
+  final String thinkingEffort;
+
   /// The model's context window size in tokens, used to render the
   /// context-usage progress indicator in the chat header.
   final int contextWindowTokens;
@@ -142,6 +146,7 @@ class AppSettings {
     this.autoSyncIntervalMinutes = 30,
     this.injectDateTime = false,
     this.preserveThinking = false,
+    this.thinkingEffort = 'default',
     this.contextWindowTokens = 32768,
     this.debugLogging = false,
     this.debugLogPath = '',
@@ -192,6 +197,7 @@ class AppSettings {
     int? autoSyncIntervalMinutes,
     bool? injectDateTime,
     bool? preserveThinking,
+    String? thinkingEffort,
     int? contextWindowTokens,
     bool? debugLogging,
     String? debugLogPath,
@@ -241,6 +247,7 @@ class AppSettings {
         autoSyncIntervalMinutes: autoSyncIntervalMinutes ?? this.autoSyncIntervalMinutes,
         injectDateTime: injectDateTime ?? this.injectDateTime,
         preserveThinking: preserveThinking ?? this.preserveThinking,
+        thinkingEffort: thinkingEffort ?? this.thinkingEffort,
         contextWindowTokens: contextWindowTokens ?? this.contextWindowTokens,
         debugLogging: debugLogging ?? this.debugLogging,
         debugLogPath: debugLogPath ?? this.debugLogPath,
@@ -282,6 +289,7 @@ class AppSettings {
         'autoSyncIntervalMinutes': autoSyncIntervalMinutes,
         'injectDateTime': injectDateTime,
         'preserveThinking': preserveThinking,
+        'thinkingEffort': thinkingEffort,
         'contextWindowTokens': contextWindowTokens,
         'debugLogging': debugLogging,
         'debugLogPath': debugLogPath,
@@ -371,6 +379,7 @@ class AppSettings {
       autoSyncIntervalMinutes: json['autoSyncIntervalMinutes'] as int? ?? 30,
       injectDateTime: json['injectDateTime'] as bool? ?? false,
       preserveThinking: json['preserveThinking'] as bool? ?? false,
+      thinkingEffort: json['thinkingEffort'] as String? ?? 'default',
       contextWindowTokens: json['contextWindowTokens'] as int? ?? 32768,
       debugLogging: json['debugLogging'] as bool? ?? false,
       debugLogPath: json['debugLogPath'] as String? ?? '',

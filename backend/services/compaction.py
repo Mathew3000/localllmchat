@@ -464,6 +464,12 @@ async def compact_conversation(
         if tools:
             warm["tools"] = tools
             warm["tool_choice"] = "auto"
+        # Same thinking settings as the next real request, since some
+        # templates render the effort level into the prompt.
+        from services.llm import effective_thinking_effort, thinking_params
+        warm.update(thinking_params(
+            effective_thinking_effort(conv, settings), top_level_effort=False
+        ))
         async with httpx.AsyncClient(timeout=httpx.Timeout(900.0)) as client:
             resp = await client.post(
                 f"{base_url}/chat/completions", headers=headers, json=warm

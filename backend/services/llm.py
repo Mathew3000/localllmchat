@@ -114,6 +114,56 @@ class _PrefillRejected(Exception):
     """The LLM server refused a reply prefill; retry another way."""
 
 
+class _EffortRejected(Exception):
+    """The LLM server refused the top-level reasoning_effort; retry without."""
+
+
+THINKING_EFFORTS = ("default", "off", "low", "medium", "high")
+
+# Token budget for the thinking block per level (llama.cpp
+# reasoning_budget_tokens; -1 = unlimited). Works with any thinking model,
+# while reasoning_effort only matters to templates that know effort levels.
+_THINKING_BUDGETS = {"off": 0, "low": 1024, "medium": 4096, "high": -1}
+_BUDGET_MESSAGE = "\n\nI'm out of thinking time, so I'll answer now.\n"
+
+
+def effective_thinking_effort(conv, settings: dict) -> str:
+    """The conversation's level, else the default from the settings."""
+    effort = (getattr(conv, "thinking_effort", None) or "").lower()
+    if effort not in THINKING_EFFORTS:
+        effort = str(settings.get("thinkingEffort") or "default").lower()
+    return effort if effort in THINKING_EFFORTS else "default"
+
+
+def thinking_params(effort: str, *, top_level_effort: bool = True) -> dict:
+    """Request fields for a thinking level (llama.cpp server).
+
+    - chat_template_kwargs.enable_thinking: Qwen3-style on/off switch.
+    - chat_template_kwargs.reasoning_effort / top-level reasoning_effort:
+      level for templates that support one (gpt-oss etc.). Newer llama.cpp
+      answers a level the template doesn't know with a 400, so the caller
+      retries with top_level_effort=False.
+    - reasoning_budget_tokens: caps the thinking block; the server closes
+      it once the budget is used up. Older servers ignore unknown fields.
+    """
+    if effort not in _THINKING_BUDGETS:
+        return {}
+    on = effort != "off"
+    level = effort if on else "none"
+    params: dict = {
+        "chat_template_kwargs": {"enable_thinking": on, "reasoning_effort": level}
+        if on else {"enable_thinking": False},
+    }
+    if top_level_effort:
+        params["reasoning_effort"] = level
+    budget = _THINKING_BUDGETS[effort]
+    if budget >= 0:
+        params["reasoning_budget_tokens"] = budget
+        if budget > 0:
+            params["reasoning_budget_message"] = _BUDGET_MESSAGE
+    return params
+
+
 def _visible_for_prefill(text: str) -> str:
     """Reply text without thinking, keeping trailing whitespace intact so the
     model continues mid-sentence correctly."""
@@ -310,6 +360,8 @@ async def run_generation(
         # ── Build LLM config ──────────────────────────────────────────────────
         base_url, model, headers = llm_endpoint(settings)
         temperature = float(settings.get("temperature", 0.7))
+        thinking_effort = effective_thinking_effort(conv, settings)
+        effort_fallback = False
         max_tokens = int(settings.get("maxTokens", 4096))
 
         # ── Backend-side MCP ──────────────────────────────────────────────────
@@ -471,6 +523,9 @@ async def run_generation(
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
+            payload.update(thinking_params(
+                thinking_effort, top_level_effort=not effort_fallback
+            ))
 
             # ── Stream from LLM ───────────────────────────────────────────────
             # The whole streaming read is wrapped so a connection dropped
@@ -496,6 +551,14 @@ async def run_generation(
                             raise _PrefillRejected(
                                 f"{resp.status_code}: "
                                 + body.decode(errors="replace")[:200]
+                            )
+                        if (
+                            resp.status_code == 400
+                            and "reasoning_effort" in payload
+                        ):
+                            body = await resp.aread()
+                            raise _EffortRejected(
+                                body.decode(errors="replace")[:200]
                             )
                         if resp.status_code != 200:
                             body = await resp.aread()
@@ -609,6 +672,14 @@ async def run_generation(
                     "with an instruction instead", conversation_id, exc,
                 )
                 continuation["mode"] = "instruction"
+                continue
+            except _EffortRejected as exc:
+                logger.info(
+                    "conversation %s: reasoning_effort %r refused (%s) — "
+                    "retrying with the budget only",
+                    conversation_id, thinking_effort, exc,
+                )
+                effort_fallback = True
                 continue
             except httpx.HTTPError as exc:
                 if tools and not content_buf and not tools_retry_used:

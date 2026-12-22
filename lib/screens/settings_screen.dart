@@ -524,6 +524,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onChanged: (v) =>
             provider.updateSettings(s.copyWith(preserveThinking: v)),
       ),
+      if (provider.canChooseThinkingEffort) ...[
+        const Divider(height: 1),
+        ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          title: const Text('Thinking for new chats'),
+          subtitle: const Text(
+              'Each chat can change it with the lightbulb next to the text field'),
+          trailing: DropdownButton<String>(
+            value: AppProvider.thinkingEfforts.contains(s.thinkingEffort)
+                ? s.thinkingEffort
+                : 'default',
+            underline: const SizedBox.shrink(),
+            items: const [
+              DropdownMenuItem(value: 'default', child: Text('Default')),
+              DropdownMenuItem(value: 'off', child: Text('Off')),
+              DropdownMenuItem(value: 'low', child: Text('Low')),
+              DropdownMenuItem(value: 'medium', child: Text('Medium')),
+              DropdownMenuItem(value: 'high', child: Text('High')),
+            ],
+            onChanged: (v) {
+              if (v != null) {
+                provider.updateSettings(s.copyWith(thinkingEffort: v));
+              }
+            },
+          ),
+        ),
+      ],
       const Divider(height: 1),
       SwitchListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),

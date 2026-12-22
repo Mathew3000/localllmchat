@@ -71,6 +71,16 @@ async def _auth(token: str) -> tuple[User, AsyncSession]:
 PRETITLE_TIMEOUT_S = 90.0
 
 
+def _apply_thinking_effort(conv: Conversation, msg: dict) -> bool:
+    """Store the thinking level the client sent with a request, if any."""
+    from services.llm import THINKING_EFFORTS
+    effort = msg.get("thinking_effort")
+    if not isinstance(effort, str) or effort.lower() not in THINKING_EFFORTS:
+        return False
+    conv.thinking_effort = effort.lower()
+    return True
+
+
 async def _pretitle(task_db, conv_id: str, settings: dict, first_message: str) -> None:
     """Generate the title *before* the first response.
 
@@ -185,6 +195,7 @@ async def websocket_endpoint(
                 )
                 db.add(user_msg)
                 conv.updated_at = datetime.now(timezone.utc)
+                _apply_thinking_effort(conv, msg)
                 await db.commit()
 
                 # Load settings for this user and decrypt sensitive fields.
@@ -245,6 +256,8 @@ async def websocket_endpoint(
                         {"type": "error", "detail": "Conversation not found"}
                     )
                     continue
+                if _apply_thinking_effort(conv, msg):
+                    await db.commit()
                 us = await db.get(UserSettings, user.id)
                 settings_data = _decrypt_settings(dict(us.data) if us else {})
                 hub.cancel_task(conv_id)

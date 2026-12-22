@@ -173,6 +173,55 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         ?? _activeConversation!.lastPromptTokens;
   }
 
+  // ── Thinking effort ───────────────────────────────────────────────────────
+
+  static const thinkingEfforts = ['default', 'off', 'low', 'medium', 'high'];
+
+  String _thinkingEffortFor(Conversation conv) {
+    final e = conv.thinkingEffort ?? _settings.thinkingEffort;
+    return thinkingEfforts.contains(e) ? e : 'default';
+  }
+
+  /// Thinking level of the open chat (the settings default for a new one).
+  String get activeThinkingEffort {
+    final conv = _activeConversation;
+    if (conv == null) return _thinkingEffortFor(Conversation());
+    return _thinkingEffortFor(conv);
+  }
+
+  /// The level is applied by the LoomChat server, so only offered there.
+  bool get canChooseThinkingEffort =>
+      _settings.useBackend && _settings.backendToken.isNotEmpty;
+
+  /// Sets the thinking level of the open chat (creating one if none is
+  /// open) and saves it on the server.
+  Future<void> setThinkingEffort(String effort) async {
+    if (!thinkingEfforts.contains(effort)) return;
+    if (_activeConversation == null) await newConversation();
+    final conv = _activeConversation;
+    if (conv == null) return;
+    conv.thinkingEffort = effort;
+    notifyListeners();
+    if (_settings.useBackend && _backend != null) {
+      try {
+        await _backend!.patchConversation(conv.id, {'thinking_effort': effort});
+      } catch (e) {
+        // Not fatal: the level is sent again with the next message.
+        debugPrint('Could not save the thinking level: $e');
+      }
+    } else {
+      unawaited(_persistConversations());
+    }
+  }
+
+  /// Server-side MCP servers the backend may use for the next request: none
+  /// while tools are switched off, else the personality's selection (null =
+  /// no restriction, for chats without a personality).
+  List<String>? _backendMcpServerIds() {
+    if (!_mcpActive) return const [];
+    return _effectivePersonality()?.activeMcpServerIds.toList();
+  }
+
   /// Tool schemas the client relays itself in backend mode: localOnly MCP
   /// servers (scoped to the active personality) plus the built-in file MCP.
   List<Map<String, dynamic>> _localOnlyRelayTools() {
@@ -224,13 +273,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     await StreamingKeepAlive.start();
     try {
-      final personality = _effectivePersonality();
       await _backend!.continueMessage(
         conv.id,
         message.id,
         tools: _localOnlyRelayTools(),
         systemPrompt: _effectiveSystemPrompt(),
-        activeMcpServerIds: personality?.activeMcpServerIds.toList(),
+        activeMcpServerIds: _backendMcpServerIds(),
+        thinkingEffort: _thinkingEffortFor(conv),
       );
     } catch (e) {
       _continuingMsg = null;
@@ -432,8 +481,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _settings.mcpEnabled && activeMcpTools.isNotEmpty && _mcpActive;
 
   /// True when the active personality has any MCP tools available.
-  bool get mcpConfigured =>
-      _settings.mcpEnabled && activeMcpTools.isNotEmpty;
+  ///
+  /// In backend mode the server connects to most MCP servers itself, so the
+  /// app never loads their tool lists; any enabled server counts there.
+  bool get mcpConfigured {
+    if (!_settings.mcpEnabled) return false;
+    if (_settings.useBackend && _settings.backendToken.isNotEmpty) return true;
+    return activeMcpTools.isNotEmpty;
+  }
 
   // ── Per-server state for the MCP servers screen ───────────────────────────
 
@@ -2063,7 +2118,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     final localOnlyTools = _localOnlyRelayTools();
 
     try {
-      final personality = _effectivePersonality();
       await _backend!.sendMessage(
         conv.id,
         actualUserMsg.content,
@@ -2085,7 +2139,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         // Scope backend-side (non-local) MCP servers to the personality's
         // selection. Null (no personality — legacy conversations) means no
         // restriction, preserving old behavior.
-        activeMcpServerIds: personality?.activeMcpServerIds.toList(),
+        activeMcpServerIds: _backendMcpServerIds(),
+        thinkingEffort: _thinkingEffortFor(conv),
       );
     } catch (e) {
       assistantMsg.isStreaming = false;

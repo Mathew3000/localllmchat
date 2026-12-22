@@ -30,6 +30,17 @@ def _own_or_404(conv: Conversation | None, user: User) -> Conversation:
     return conv
 
 
+def _valid_effort(value: str | None) -> str | None:
+    """A known thinking level, or None (use the settings default)."""
+    from services.llm import THINKING_EFFORTS
+    if value is None:
+        return None
+    value = value.lower()
+    if value not in THINKING_EFFORTS:
+        raise HTTPException(status_code=422, detail="Unknown thinking_effort")
+    return value
+
+
 # ── CRUD ──────────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=list[ConversationSummary])
@@ -54,6 +65,7 @@ async def list_conversations(
             "user_bubble_color": c.user_bubble_color,
             "assistant_bubble_color": c.assistant_bubble_color,
             "last_prompt_tokens": c.last_prompt_tokens,
+            "thinking_effort": c.thinking_effort,
             "is_generating": hub.is_generating(c.id),
             "created_at": c.created_at,
             "updated_at": c.updated_at,
@@ -75,6 +87,7 @@ async def create_conversation(
         is_secret=req.is_secret,
         user_bubble_color=req.user_bubble_color,
         assistant_bubble_color=req.assistant_bubble_color,
+        thinking_effort=_valid_effort(req.thinking_effort),
     )
     db.add(conv)
     await db.commit()
@@ -117,6 +130,13 @@ async def update_conversation(
         conv.assistant_bubble_color = req.assistant_bubble_color
     if req.last_prompt_tokens is not None or "last_prompt_tokens" in req.model_fields_set:
         conv.last_prompt_tokens = req.last_prompt_tokens
+    if "thinking_effort" in req.model_fields_set:
+        # Changing the level is a setting, not activity: keep updated_at so
+        # the chat doesn't jump to the top of the list.
+        conv.thinking_effort = _valid_effort(req.thinking_effort)
+        if req.model_fields_set == {"thinking_effort"}:
+            await db.commit()
+            return conv
     conv.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return conv

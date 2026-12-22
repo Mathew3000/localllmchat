@@ -24,6 +24,9 @@ class Conversation {
   /// shows all messages. Null when nothing was compacted.
   String? summary;
   String? summaryUptoId;
+  /// Thinking level for this chat ('default', 'off', 'low', 'medium',
+  /// 'high'). Null = the default from the settings.
+  String? thinkingEffort;
   /// Transient: true when the backend reports that a generation is actively
   /// in progress for this conversation.  Never stored locally.
   bool isGenerating;
@@ -41,6 +44,7 @@ class Conversation {
     this.personalityId,
     this.summary,
     this.summaryUptoId,
+    this.thinkingEffort,
     this.isGenerating = false,
   })  : id = id ?? const Uuid().v4(),
         title = title ?? 'New Chat',
@@ -59,6 +63,7 @@ class Conversation {
         'assistantBubbleColor': assistantBubbleColor,
         'lastPromptTokens': lastPromptTokens,
         'personalityId': personalityId,
+        'thinkingEffort': thinkingEffort,
       };
 
   factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
@@ -74,6 +79,7 @@ class Conversation {
         assistantBubbleColor: json['assistantBubbleColor'] as int?,
         lastPromptTokens: json['lastPromptTokens'] as int?,
         personalityId: json['personalityId'] as String?,
+        thinkingEffort: json['thinkingEffort'] as String?,
       );
 
   String get preview {

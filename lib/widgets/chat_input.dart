@@ -59,6 +59,11 @@ class ChatInput extends StatefulWidget {
   /// Called when the user taps the ✕ on the folder chip to clear the selection.
   final VoidCallback? onClearFolder;
 
+  /// Thinking level of the chat ('default', 'off', 'low', 'medium', 'high').
+  /// The selector is hidden when this or [onThinkingEffort] is null.
+  final String? thinkingEffort;
+  final ValueChanged<String>? onThinkingEffort;
+
   const ChatInput({
     super.key,
     required this.isStreaming,
@@ -76,6 +81,8 @@ class ChatInput extends StatefulWidget {
     this.fileMcpFolder,
     this.onPickFolder,
     this.onClearFolder,
+    this.thinkingEffort,
+    this.onThinkingEffort,
   });
 
   @override
@@ -441,6 +448,16 @@ class _ChatInputState extends State<ChatInput> {
                     ),
                   ),
                 ),
+              // Thinking level
+              if (widget.thinkingEffort != null &&
+                  widget.onThinkingEffort != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2, right: 4),
+                  child: _ThinkingEffortButton(
+                    effort: widget.thinkingEffort!,
+                    onSelected: widget.onThinkingEffort!,
+                  ),
+                ),
               // Text field
               Expanded(
                 child: Container(
@@ -520,6 +537,114 @@ class _ChatInputState extends State<ChatInput> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ── Thinking level selector ───────────────────────────────────────────────────
+
+class _ThinkingEffortButton extends StatelessWidget {
+  final String effort;
+  final ValueChanged<String> onSelected;
+
+  const _ThinkingEffortButton({required this.effort, required this.onSelected});
+
+  static const _options = <(String, String, String)>[
+    ('default', 'Default', 'Whatever the model normally does'),
+    ('off', 'Off', 'Answer right away, no thinking'),
+    ('low', 'Low', 'Think briefly (about 1,000 tokens)'),
+    ('medium', 'Medium', 'Think a while (about 4,000 tokens)'),
+    ('high', 'High', 'Think as long as needed'),
+  ];
+
+  static String _label(String e) =>
+      _options.firstWhere((o) => o.$1 == e, orElse: () => _options.first).$2;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDefault = effort == 'default';
+    final color = switch (effort) {
+      'off' => cs.onSurfaceVariant.withValues(alpha: 0.7),
+      'default' => cs.onSurfaceVariant.withValues(alpha: 0.7),
+      _ => cs.primary,
+    };
+    final icon = switch (effort) {
+      'off' => Icons.lightbulb_outline_rounded,
+      'default' => Icons.lightbulb_outline_rounded,
+      _ => Icons.lightbulb_rounded,
+    };
+
+    return PopupMenuButton<String>(
+      tooltip: 'Thinking: ${_label(effort)}',
+      initialValue: effort,
+      onSelected: onSelected,
+      position: PopupMenuPosition.over,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text('Thinking',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  )),
+        ),
+        for (final (value, label, hint) in _options)
+          PopupMenuItem<String>(
+            value: value,
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 28,
+                  child: value == effort
+                      ? Icon(Icons.check_rounded, size: 18, color: cs.primary)
+                      : null,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(label),
+                      Text(hint,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              )),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 40,
+        padding: EdgeInsets.symmetric(horizontal: isDefault ? 8 : 10),
+        decoration: isDefault
+            ? null
+            : BoxDecoration(
+                color: effort == 'off'
+                    ? cs.surfaceContainerHigh
+                    : cs.primaryContainer.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(20),
+              ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: color),
+            if (!isDefault) ...[
+              const SizedBox(width: 4),
+              Text(
+                _label(effort),
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: color,
+                    ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

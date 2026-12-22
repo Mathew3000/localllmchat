@@ -265,6 +265,9 @@ class _ChatScreenState extends State<ChatScreen> {
             fileMcpFolder: p.fileMcpFolder,
             onPickFolder: p.setFileMcpFolder,
             onClearFolder: () => p.setFileMcpFolder(null),
+            thinkingEffort:
+                p.canChooseThinkingEffort ? p.activeThinkingEffort : null,
+            onThinkingEffort: p.setThinkingEffort,
           ),
         ),
       ],

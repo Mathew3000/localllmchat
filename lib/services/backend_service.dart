@@ -557,6 +557,7 @@ class BackendService {
     String? clientDatetime,
     String? systemPrompt,
     List<String>? activeMcpServerIds,
+    String? thinkingEffort,
   }) async {
     await ensureConnected();
     _send({
@@ -572,6 +573,7 @@ class BackendService {
       if (systemPrompt != null) 'system_prompt': systemPrompt,
       if (activeMcpServerIds != null)
         'active_mcp_server_ids': activeMcpServerIds,
+      if (thinkingEffort != null) 'thinking_effort': thinkingEffort,
     });
   }
 
@@ -617,6 +619,7 @@ class BackendService {
     List<Map<String, dynamic>> tools = const [],
     String? systemPrompt,
     List<String>? activeMcpServerIds,
+    String? thinkingEffort,
   }) async {
     await ensureConnected();
     _send({
@@ -627,6 +630,7 @@ class BackendService {
       if (systemPrompt != null) 'system_prompt': systemPrompt,
       if (activeMcpServerIds != null)
         'active_mcp_server_ids': activeMcpServerIds,
+      if (thinkingEffort != null) 'thinking_effort': thinkingEffort,
     });
   }
 
@@ -974,6 +978,7 @@ class BackendService {
       lastPromptTokens: j['last_prompt_tokens'] as int?,
       summary: j['summary'] as String?,
       summaryUptoId: j['summary_upto_id'] as String?,
+      thinkingEffort: j['thinking_effort'] as String?,
       isGenerating: j['is_generating'] as bool? ?? false,
     );
   }
